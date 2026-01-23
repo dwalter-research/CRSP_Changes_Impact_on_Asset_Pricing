@@ -1,0 +1,327 @@
+# Packages --------------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(xtable)
+library(moments)
+
+
+# Data --------------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+# Old data 
+sort_comparison <- dbReadTable(data_crsp_changes, "sort_comparison")
+
+# Low correlation paths 
+least_correlated_paths_siz <- dbReadTable(data_crsp_changes, "least_absolute_correlated_paths_siz")
+
+# Only select low correlation paths 
+sort_comparison_least_corr <- sort_comparison |>
+  left_join(least_correlated_paths_siz |> select(ID) |> mutate(ind_least_corr = 1, ID = as.integer(ID)), by = c("ID")) |>
+  mutate(ind_least_corr = ifelse(is.na(ind_least_corr), 0, ind_least_corr)) |>
+  subset(ind_least_corr == 1) |>
+  select(-ind_least_corr)
+
+
+# Difference function -----------------------------------------------------
+compute_differences <- function(data, variable, tolerance, tolerance_label = NA) {
+  # Single variable
+  stopifnot("Only one variable at a time." = length(variable) == 1)
+  
+  # Create frequencies
+  frequencies <- data |> 
+    summarize("Obs." = sum(abs(!!sym(variable)) > tolerance, na.rm = TRUE) + sum(is.na(!!sym(variable))),
+              "Rel." = Obs. / n() * 100)
+  
+  # Distribution of errors
+  errors <- data |> 
+    filter(abs(!!sym(variable)) > tolerance) |> 
+    summarize(Q10 = quantile(!!sym(variable), 0.10),
+              Median = quantile(!!sym(variable), 0.50),
+              Q90 = quantile(!!sym(variable), 0.90),
+              Mean = mean(!!sym(variable)),
+              SD = sd(!!sym(variable)),
+              Skew. = skewness(!!sym(variable)),
+              Kurt. = kurtosis(!!sym(variable)))
+  
+  # Paste and return
+  if(is.na(tolerance_label)) {
+    return(bind_cols(frequencies, errors))
+  } else {
+    label <- tibble("Tol." = tolerance_label)
+    return(bind_cols(label, frequencies, errors))
+  }
+}
+
+# Wrap columnnames
+wrap_columnnames <- function(text) {
+  for(i in 1:length(text)) { next
+    if(text[[i]] %in% c("")) {
+      next
+    } else if(text[[i]] == "NSE_109") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{NSE}_\\text{w}$}" # to get subscripts, etc.
+    } else {
+      text[[i]] <- paste0("\\multicolumn{1}{c}{", text[[i]], "}") 
+    }
+  }
+  
+  return(text)
+}
+
+# Function for printing
+print_tex_table <- function(data, file = NA) {
+  # Layout horizontal lines
+  additional_layout <- list() 
+  additional_layout$pos <- as.list(data |> nrow() - 1)
+  additional_layout$command <- as.vector(rep("\\midrule ", length(additional_layout$pos)), mode = "character")
+  
+  
+  # Actual printing
+  if(is.na(file)) {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          booktabs = TRUE,
+          add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames)
+  } else {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          file = paste0(file, ".tex"),
+          booktabs = TRUE,
+          add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames)
+  }
+}
+
+# Wrap numbers
+wrap_numbers <- function(data, number) {
+  gsub(number, paste0("\\\\multicolumn{1}{c}{", format(number, big.mark = ","), "}"), x = data)
+}
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the SIZ tape of CRSP ------------------------------------
+# ------------------------------------------------------------------------------
+
+# Table 04 ----------------------------------------------------------------
+# SV overall
+significance_change <- sort_comparison |> 
+  group_by(SV) |> 
+  summarize(group = unique(group),
+            positive_to_insignificant_01 = sum(t_SIZ_SIZ > qnorm(0.995) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            insignificant_to_positive_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & t_CIZ_CIZ > qnorm(0.995)) / n() * 100,
+            negative_to_insignificant_01 = sum(t_SIZ_SIZ < qnorm(0.005) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            insignificant_to_negative_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & t_CIZ_CIZ < qnorm(0.005)) / n() * 100,
+            significant_to_significant_01 = sum(abs(t_SIZ_SIZ) > qnorm(0.995) & abs(t_CIZ_CIZ) > qnorm(0.995)) / n() * 100,
+            insignificant_to_insignificant_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            positive_to_insignificant_05 = sum(t_SIZ_SIZ > qnorm(0.975) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            insignificant_to_positive_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & t_CIZ_CIZ > qnorm(0.975)) / n() * 100,
+            negative_to_insignificant_05 = sum(t_SIZ_SIZ < qnorm(0.025) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            insignificant_to_negative_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & t_CIZ_CIZ < qnorm(0.025)) / n() * 100,
+            significant_to_significant_05 = sum(abs(t_SIZ_SIZ) > qnorm(0.975) & abs(t_CIZ_CIZ) > qnorm(0.975)) / n() * 100,
+            insignificant_to_insignificant_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            .groups = "drop") |> 
+  mutate(change_01 = positive_to_insignificant_01 + insignificant_to_positive_01 + negative_to_insignificant_01 + insignificant_to_negative_01,
+         change_05 = positive_to_insignificant_05 + insignificant_to_positive_05 + negative_to_insignificant_05 + insignificant_to_negative_05) |> 
+  select(SV, group,
+         change_01, significant_to_significant_01, insignificant_to_insignificant_01,
+         change_05, significant_to_significant_05, insignificant_to_insignificant_05)
+
+# SV groups
+significance_change_grouped <- significance_change |> 
+  select(-SV) |> 
+  rename(Group = group) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~ mean(.x)))
+
+# Overall
+significance_change_overall <- significance_change |> 
+  select(-SV, -group) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+
+# Table 04: Production ----------------------------------------------------
+# Print table 
+# Print table 
+significance_change_grouped |> 
+  rbind(significance_change_overall) |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/04_significance")
+
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the modified CIZ tape of CRSP ---------------------------
+# ------------------------------------------------------------------------------
+
+# Table 04_modified ------------------------------------------------------------
+# SV overall
+significance_change_modified <- sort_comparison |> 
+  group_by(SV) |> 
+  summarize(group = unique(group),
+            positive_to_insignificant_01 = sum(t_CIZ_CIZ > qnorm(0.995) & abs(t_CIZ_payret) < qnorm(0.995), na.rm = TRUE) / n() * 100,
+            insignificant_to_positive_01 = sum(abs(t_CIZ_CIZ) < qnorm(0.995) & t_CIZ_payret > qnorm(0.995), na.rm = TRUE) / n() * 100,
+            negative_to_insignificant_01 = sum(t_CIZ_CIZ < qnorm(0.005) & abs(t_CIZ_payret) < qnorm(0.995), na.rm = TRUE) / n() * 100,
+            insignificant_to_negative_01 = sum(abs(t_CIZ_CIZ) < qnorm(0.995) & t_CIZ_payret < qnorm(0.005), na.rm = TRUE) / n() * 100,
+            significant_to_significant_01 = sum(abs(t_CIZ_CIZ) > qnorm(0.995) & abs(t_CIZ_payret) > qnorm(0.995), na.rm = TRUE) / n() * 100,
+            insignificant_to_insignificant_01 = sum(abs(t_CIZ_CIZ) < qnorm(0.995) & abs(t_CIZ_payret) < qnorm(0.995), na.rm = TRUE) / n() * 100,
+            positive_to_insignificant_05 = sum(t_CIZ_CIZ > qnorm(0.975) & abs(t_CIZ_payret) < qnorm(0.975), na.rm = TRUE) / n() * 100,
+            insignificant_to_positive_05 = sum(abs(t_CIZ_CIZ) < qnorm(0.975) & t_CIZ_payret > qnorm(0.975), na.rm = TRUE) / n() * 100,
+            negative_to_insignificant_05 = sum(t_CIZ_CIZ < qnorm(0.025) & abs(t_CIZ_payret) < qnorm(0.975), na.rm = TRUE) / n() * 100,
+            insignificant_to_negative_05 = sum(abs(t_CIZ_CIZ) < qnorm(0.975) & t_CIZ_payret < qnorm(0.025), na.rm = TRUE) / n() * 100,
+            significant_to_significant_05 = sum(abs(t_CIZ_CIZ) > qnorm(0.975) & abs(t_CIZ_payret) > qnorm(0.975), na.rm = TRUE) / n() * 100,
+            insignificant_to_insignificant_05 = sum(abs(t_CIZ_CIZ) < qnorm(0.975) & abs(t_CIZ_payret) < qnorm(0.975), na.rm = TRUE) / n() * 100,
+            .groups = "drop") |> 
+  mutate(change_01 = positive_to_insignificant_01 + insignificant_to_positive_01 + negative_to_insignificant_01 + insignificant_to_negative_01,
+         change_05 = positive_to_insignificant_05 + insignificant_to_positive_05 + negative_to_insignificant_05 + insignificant_to_negative_05) |> 
+  select(SV, group,
+         change_01, significant_to_significant_01, insignificant_to_insignificant_01,
+         change_05, significant_to_significant_05, insignificant_to_insignificant_05)
+
+# SV groups
+significance_change_grouped_modified <- significance_change_modified |> 
+  select(-SV) |> 
+  rename(Group = group) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~ mean(.x)))
+
+# Overall
+significance_change_overall_modified <- significance_change_modified |> 
+  select(-SV, -group) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+
+# Table 04: Production ----------------------------------------------------
+# Print table 
+# Print table 
+significance_change_grouped_modified |> 
+  rbind(significance_change_overall_modified) |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/04_modified_significance")
+
+
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the SIZ tape of CRSP - only least correlated paths ------
+# ------------------------------------------------------------------------------
+
+# Table 04 ----------------------------------------------------------------
+# SV overall
+significance_change <- sort_comparison_least_corr |> 
+  group_by(SV) |> 
+  summarize(group = unique(group),
+            positive_to_insignificant_01 = sum(t_SIZ_SIZ > qnorm(0.995) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            insignificant_to_positive_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & t_CIZ_CIZ > qnorm(0.995)) / n() * 100,
+            negative_to_insignificant_01 = sum(t_SIZ_SIZ < qnorm(0.005) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            insignificant_to_negative_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & t_CIZ_CIZ < qnorm(0.005)) / n() * 100,
+            significant_to_significant_01 = sum(abs(t_SIZ_SIZ) > qnorm(0.995) & abs(t_CIZ_CIZ) > qnorm(0.995)) / n() * 100,
+            insignificant_to_insignificant_01 = sum(abs(t_SIZ_SIZ) < qnorm(0.995) & abs(t_CIZ_CIZ) < qnorm(0.995)) / n() * 100,
+            positive_to_insignificant_05 = sum(t_SIZ_SIZ > qnorm(0.975) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            insignificant_to_positive_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & t_CIZ_CIZ > qnorm(0.975)) / n() * 100,
+            negative_to_insignificant_05 = sum(t_SIZ_SIZ < qnorm(0.025) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            insignificant_to_negative_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & t_CIZ_CIZ < qnorm(0.025)) / n() * 100,
+            significant_to_significant_05 = sum(abs(t_SIZ_SIZ) > qnorm(0.975) & abs(t_CIZ_CIZ) > qnorm(0.975)) / n() * 100,
+            insignificant_to_insignificant_05 = sum(abs(t_SIZ_SIZ) < qnorm(0.975) & abs(t_CIZ_CIZ) < qnorm(0.975)) / n() * 100,
+            .groups = "drop") |> 
+  mutate(change_01 = positive_to_insignificant_01 + insignificant_to_positive_01 + negative_to_insignificant_01 + insignificant_to_negative_01,
+         change_05 = positive_to_insignificant_05 + insignificant_to_positive_05 + negative_to_insignificant_05 + insignificant_to_negative_05) |> 
+  select(SV, group,
+         change_01, significant_to_significant_01, insignificant_to_insignificant_01,
+         change_05, significant_to_significant_05, insignificant_to_insignificant_05)
+
+# SV groups
+significance_change_grouped <- significance_change |> 
+  select(-SV) |> 
+  rename(Group = group) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~ mean(.x)))
+
+# Overall
+significance_change_overall_least_corr <- significance_change |> 
+  select(-SV, -group) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+
+# Table 04: Production ----------------------------------------------------
+# Print table 
+# Print table 
+significance_change_grouped |> 
+  rbind(significance_change_overall_least_corr) |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/04_significance_least_corr")
+
+
+
+# ------------------------------------------------------------------------------
+# Overview of comparisons ------------------------------------------------------
+# ------------------------------------------------------------------------------
+
+significance_change_overall |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/significance_diff_ciz_siz")
+
+significance_change_overall_modified |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/significance_diff_ciz_ciz_modified")
+
+significance_change_overall_least_corr |> 
+  rename(Change = change_01) |> 
+  rename(Sig. = significant_to_significant_01) |> 
+  rename(Insig. = insignificant_to_insignificant_01) |> 
+  rename("Change " = change_05) |> 
+  rename("Sig. " = significant_to_significant_05) |> 
+  rename("Insig. " = insignificant_to_insignificant_05) |> 
+  mutate("~~~" = NA) |> 
+  relocate("~~~", .after = Insig.) |> 
+  print_tex_table(file = "00_tables/significance_diff_ciz_siz_least_corr")
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
