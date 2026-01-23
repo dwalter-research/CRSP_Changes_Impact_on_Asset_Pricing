@@ -409,8 +409,8 @@ for(sorting_variable in unique(filter_variables)) {
 
 
 # Store
-cyclicality_nber_spec |> dbWriteTable(conn = data_crsp_changes_for_pw, name = "cyclicality_nber_spec", value = _, overwrite = TRUE)
-cyclicality_cgrowth_spec |> dbWriteTable(conn = data_crsp_changes_for_pw, name = "cyclicality_cgrowth_spec", value = _, overwrite = TRUE)
+cyclicality_nber_spec |> dbWriteTable(conn = data_crsp_changes, name = "cyclicality_nber_spec", value = _, overwrite = TRUE)
+cyclicality_cgrowth_spec |> dbWriteTable(conn = data_crsp_changes, name = "cyclicality_cgrowth_spec", value = _, overwrite = TRUE)
 
 
 #-------------------------------------------------------------------------------
@@ -419,22 +419,22 @@ cyclicality_cgrowth_spec |> dbWriteTable(conn = data_crsp_changes_for_pw, name =
 
 # Load data --------------------------------------------------------------------
 
-cyclicality_nber_all <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_nber_all")
-cyclicality_cgrowth_all <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_cgrowth_all")
+cyclicality_nber_all <- dbReadTable(data_crsp_changes, "cyclicality_nber_all")
+cyclicality_cgrowth_all <- dbReadTable(data_crsp_changes, "cyclicality_cgrowth_all")
 
 # CRSP and Ret SVs
-crsp_sv <- dbReadTable(data_crsp_changes_for_pw, "construction_sv") |> 
+crsp_sv <- dbReadTable(data_crsp_changes, "construction_sv") |> 
   mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
   unlist()
 
-crsp_ret_sv <- dbReadTable(data_crsp_changes_for_pw, "crsp_ret_sv") |> 
+crsp_ret_sv <- dbReadTable(data_crsp_changes, "crsp_ret_sv") |> 
   mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
   unlist()
 
 crsp_sv <- crsp_sv[-which(crsp_sv %in% crsp_ret_sv)]
 
 # Groups 
-sv_groups <- dbReadTable(data_crsp_changes_for_pw, "sv_groups")
+sv_groups <- dbReadTable(data_crsp_changes, "sv_groups")
 
 # Function for printing---------------------------------------------------------
 
@@ -589,22 +589,22 @@ part_cg  |>
 
 # Load data --------------------------------------------------------------------
 
-cyclicality_nber_spec <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_nber_spec")
-cyclicality_cgrowth_spec <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_cgrowth_spec")
+cyclicality_nber_spec <- dbReadTable(data_crsp_changes, "cyclicality_nber_spec")
+cyclicality_cgrowth_spec <- dbReadTable(data_crsp_changes, "cyclicality_cgrowth_spec")
 
 # CRSP and Ret SVs
-crsp_sv <- dbReadTable(data_crsp_changes_for_pw, "construction_sv") |> 
+crsp_sv <- dbReadTable(data_crsp_changes, "construction_sv") |> 
   mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
   unlist()
 
-crsp_ret_sv <- dbReadTable(data_crsp_changes_for_pw, "crsp_ret_sv") |> 
+crsp_ret_sv <- dbReadTable(data_crsp_changes, "crsp_ret_sv") |> 
   mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
   unlist()
 
 crsp_sv <- crsp_sv[-which(crsp_sv %in% crsp_ret_sv)]
 
 # Groups 
-sv_groups <- dbReadTable(data_crsp_changes_for_pw, "sv_groups")
+sv_groups <- dbReadTable(data_crsp_changes, "sv_groups")
 
 # Construct the table for the NBER Rezessionen
 part_nber_spec <- cyclicality_nber_spec |>
