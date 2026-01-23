@@ -1,0 +1,270 @@
+# Packages --------------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(xtable)
+library(moments)
+
+
+# Data --------------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+# Old data 
+crsp_comparison <- dbReadTable(data_crsp_changes, "crsp_comparison_monthly")
+
+# New data with the returns from the payment dates 
+crsp_comparison_new <- dbReadTable(data_crsp_changes, "monthly_returns")
+
+# Cutoff date
+sample_cutoff <- as.Date("1968-01-01")
+
+
+# Difference function -----------------------------------------------------
+compute_ret_diff_test <- function(data_input) {
+  test <- t.test(x = data_input$ret_excess_new, 
+                 y = data_input$ret_excess_old,
+                 paired = TRUE,
+                 na.rm = TRUE)
+  
+  stars <- ""
+  if(test$p.value < 0.10) stars <- "*"
+  if(test$p.value < 0.05) stars <- "**"
+  if(test$p.value < 0.01) stars <- "***"
+  
+  paste0("$", sprintf("%.3f", test$estimate), "^\\text{", stars,"}$")
+}
+
+compute_differences <- function(data, variable, tolerance, cutoff = NA, tolerance_label = NA) {
+  # Single variable
+  stopifnot("Only one variable at a time." = length(variable) == 1)
+  
+  # Full sample
+  frequencies_all <- data |> 
+    summarize("Obs." = sum(abs(!!sym(variable)) > tolerance, na.rm = TRUE) + sum(is.na(!!sym(variable))),
+              "Rel." = Obs. / n() * 100)
+  
+  errors_all <- data |> 
+    #mutate(mean_ret = mean(mean(ret_excess_old, na.rm = TRUE), mean(ret_excess_new, na.rm = TRUE))) |> 
+    filter(abs(!!sym(variable)) > tolerance) |> 
+    summarize(MAD = mean(abs(!!sym(variable))),
+              #MAD_scaled = MAD/unique(mean_ret)*100)
+              Diff. = compute_ret_diff_test(pick(starts_with("ret_excess_"))))
+  
+  # Cutoff?!
+  if(!is.na(cutoff)) {
+    # Pre sample
+    frequencies_pre <- data |> 
+      filter(month < as.Date(cutoff)) |> 
+      summarize("Obs._pre" = sum(abs(!!sym(variable)) > tolerance, na.rm = TRUE) + sum(is.na(!!sym(variable))),
+                "Rel._pre" = Obs._pre / n() * 100) |> 
+      select(-"Obs._pre")
+    
+    errors_pre <- data |>
+      filter(month < as.Date(cutoff)) |> 
+      #mutate(mean_ret = mean(mean(ret_excess_old, na.rm = TRUE), mean(ret_excess_new, na.rm = TRUE))) |> 
+      filter(abs(!!sym(variable)) > tolerance) |> 
+      summarize(MAD_pre = mean(abs(!!sym(variable))),
+                #MAD_pre_scaled = MAD_pre/unique(mean_ret)*100)
+                Diff._pre = compute_ret_diff_test(pick(starts_with("ret_excess_"))))
+    
+    # Post sample
+    frequencies_post <- data |> 
+      filter(month >= as.Date(cutoff)) |> 
+      summarize("Obs._post" = sum(abs(!!sym(variable)) > tolerance, na.rm = TRUE) + sum(is.na(!!sym(variable))),
+                "Rel._post" = Obs._post / n() * 100) |> 
+      select(-"Obs._post")
+    
+    errors_post <- data |>
+      filter(month >= as.Date(cutoff)) |> 
+      #mutate(mean_ret = mean(mean(ret_excess_old, na.rm = TRUE), mean(ret_excess_new, na.rm = TRUE))) |> 
+      filter(abs(!!sym(variable)) > tolerance) |> 
+      summarize(MAD_post = mean(abs(!!sym(variable))),
+                #MAD_post_scaled = MAD_post/unique(mean_ret)*100)
+                Diff._post = compute_ret_diff_test(pick(starts_with("ret_excess_"))))
+  }
+  
+  # Paste and return
+  if(is.na(tolerance_label)) {
+    output <- bind_cols(frequencies_all, errors_all)
+    if(!is.na(cutoff)) output <- bind_cols(output, 
+                                           frequencies_pre, errors_pre, 
+                                           frequencies_post, errors_post)
+    return(output)
+  } else {
+    label <- tibble("Tol." = tolerance_label)
+    output <- bind_cols(label, frequencies_all, errors_all)
+    if(!is.na(cutoff)) output <- bind_cols(output, 
+                                           frequencies_pre, errors_pre, 
+                                           frequencies_post, errors_post)
+    return(output)
+  }
+}
+
+# Wrap columnnames
+wrap_columnnames <- function(text) {
+  for(i in 1:length(text)) { next
+    if(text[[i]] %in% c("")) {
+      next
+    } else if(text[[i]] == "NSE_109") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{NSE}_\\text{w}$}" # to get subscripts, etc.
+    } else {
+      text[[i]] <- paste0("\\multicolumn{1}{c}{", text[[i]], "}") 
+    }
+  }
+  
+  return(text)
+}
+
+# Function for printing
+print_tex_table <- function(data, file = NA) {
+  # Layout horizontal lines
+  additional_layout <- list() 
+  additional_layout$pos <- NULL # as.list(-1)
+  additional_layout$command <- NULL # as.vector("Hello \\\\")
+  
+  colnames(data) <- c("Tol.", "Obs.", "Rel.", "MAD", "Diff.", "Rel. ", "MAD ", "Diff. ", "Rel.  ", "MAD  ", "Diff.  ")
+  
+  # Actual printing
+  if(is.na(file)) {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          booktabs = TRUE,
+          #add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function = \(x) paste0(x))
+  } else {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          file = paste0(file, ".tex"),
+          booktabs = TRUE,
+          #add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function = \(x) paste0(x))
+  }
+}
+
+# Wrap numbers
+wrap_numbers <- function(data, number) {
+  gsub(number, paste0("\\\\multicolumn{1}{c}{", format(number, big.mark = ","), "}"), x = data)
+}
+
+
+# Table 01 ----------------------------------------------------------------
+
+# Panel A - Retunr differences between the SIZ and the CIZ tape 
+# 10^-6
+tol_negative_6 <- crsp_comparison |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-3,
+                      tolerance_label = "0.1 bp",
+                      cutoff = sample_cutoff)
+
+# 10^-4
+tol_negative_4 <- crsp_comparison |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-2,
+                      tolerance_label = "1 bp",
+                      cutoff = sample_cutoff)
+
+
+# 10^-3
+tol_negative_3 <- crsp_comparison |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-1,
+                      tolerance_label = "10 bp",
+                      cutoff = sample_cutoff)
+
+
+# 10^-2
+tol_negative_2 <- crsp_comparison |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-0,
+                      tolerance_label = "1\\%",
+                      cutoff = sample_cutoff)
+
+# Paste together
+tolerance_table <- tol_negative_6 |> 
+  bind_rows(tol_negative_4) |> 
+  bind_rows(tol_negative_3) |> 
+  bind_rows(tol_negative_2) |> 
+  mutate(Obs. = format(Obs., big.mark = ","))
+
+rm(tol_negative_6, tol_negative_4, tol_negative_3, tol_negative_2)
+
+
+#-------------------------------------------------------------------------------
+# Panel B - Return differences between the CIZ tape (reinvestment at the ex-date) and returns based on reinvestment on the payment date
+
+crsp_comparison_ciz_pay <- crsp_comparison_new |>
+  select(-ret_excess_old) |>
+  rename(ret_excess_old = ret_excess_pay) |>                                    # The returns with reinvestment on the payment dates are now the "new" returns, the ciz returns are now the old returns 
+  mutate(ret_diff = abs(ret_excess_new - ret_excess_old))
+
+# 10^-6
+tol_negative_6_ciz_pay <- crsp_comparison_ciz_pay |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-3,
+                      tolerance_label = "0.1 bp",
+                      cutoff = sample_cutoff)
+
+# 10^-4
+tol_negative_4_ciz_pay <- crsp_comparison_ciz_pay |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-2,
+                      tolerance_label = "1 bp",
+                      cutoff = sample_cutoff)
+
+# 10^-3
+tol_negative_3_ciz_pay <- crsp_comparison_ciz_pay |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-1,
+                      tolerance_label = "10 bp",
+                      cutoff = sample_cutoff)
+
+# 10^-2
+tol_negative_2_ciz_pay <- crsp_comparison_ciz_pay |> 
+  mutate(across(starts_with("ret_"), ~ .x * 100)) |> 
+  compute_differences(variable = "ret_diff",
+                      tolerance = 10^-0,
+                      tolerance_label = "1\\%",
+                      cutoff = sample_cutoff)
+
+# Paste together
+tolerance_table_ciz_pay <- tol_negative_6_ciz_pay |> 
+  bind_rows(tol_negative_4_ciz_pay) |> 
+  bind_rows(tol_negative_3_ciz_pay) |> 
+  bind_rows(tol_negative_2_ciz_pay) |> 
+  mutate(Obs. = format(Obs., big.mark = ","))
+
+rm(tol_negative_6_ciz_pay, tol_negative_4_ciz_pay, tol_negative_3_ciz_pay, tol_negative_2_ciz_pay)
+
+
+# Table 01: Production ----------------------------------------------------
+# Print Panel A
+tolerance_table |> 
+  print_tex_table(file = "00_tables/01_diff_ret_excess")
+
+# Print Panel B
+tolerance_table_ciz_pay |> 
+  print_tex_table(file = "00_tables/01_diff_ret_excess_ciz_pay")
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
+
+
