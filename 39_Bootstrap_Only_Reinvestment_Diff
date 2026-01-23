@@ -1,0 +1,1293 @@
+
+# Packages and Options ----------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(dbplyr)
+library(RPostgres)
+library(lubridate)
+library(broom)
+library(xtable)
+library(moments)
+library(readxl)
+library(arrow)
+library(lmtest)
+library(sandwich)
+library(matrixStats)
+library(tictoc)
+
+# Options -----------------------------------------------------------------
+options(scipen = 999)
+options("digits" = 5)
+
+# Set our seed ------------------------------------------------------------
+set.seed(1)
+
+# Databases ---------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                                      "Data/data_crsp_changes.sqlite", 
+                                      extended_types = TRUE)
+
+# Cutoff date
+sample_start <- as.Date("1968-01-01")
+sample_end <- as.Date("2023-12-31")
+
+# Grids
+setup_grid <- read_feather("Data/cluster_grid.feather") |>
+  rename(sv = sorting_variable)
+
+setup_grid_small <- read_feather("Data/cluster_grid_small.feather")
+
+
+# A) Quarterly sorting variables ----------------------------------------------------------------------------------------------------------------------
+# Note that we have different data frequencies for different sorting variables and, thus, different choices for forks depending on the data frequency
+# -----------------------------------------------------------------------------------------------------------------------------------------------------
+
+# Identify Sorting variables over which we loop --------------------------------
+filter_variables <- c("sv_cfv", "sv_rs", "sv_sue", "sv_tes", "sv_roa", "sv_roe")
+
+# Assign clusters based on the choices of decision forks ------------------------
+
+cluster_1 <- setup_grid |>
+  subset(n_portfolios_main == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 1)
+
+cluster_2 <- setup_grid |>
+  subset(n_portfolios_main == 10) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 2)
+
+cluster_3 <- setup_grid |>
+  subset(value_weighted == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 3)
+
+cluster_4 <- setup_grid |>
+  subset(value_weighted == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 4)
+
+cluster_5 <- setup_grid |>
+  subset(drop_earnings == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 5)
+
+cluster_6 <- setup_grid |>
+  subset(drop_earnings == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 6)
+
+cluster_7 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 7)
+
+cluster_8 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 8)
+
+cluster_9 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 9)
+
+cluster_10 <- setup_grid |>
+  subset(include_financials == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 10)
+
+cluster_11 <- setup_grid |>
+  subset(include_financials == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 11)
+
+cluster_12 <- setup_grid |>
+  subset(sorting_method == "dbl_dep") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 12)
+
+cluster_13 <- setup_grid |>
+  subset(sorting_method == "dbl_ind") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 13)
+
+cluster_14 <- setup_grid |>
+  subset(sorting_method == "single") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 14)
+
+cluster_15 <- setup_grid |>
+  subset(exchanges == "NYSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 15)
+
+cluster_16 <- setup_grid |>
+  subset(exchanges == "NYSE|NASDAQ|AMEX") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 16)
+
+cluster_17 <- setup_grid |>
+  subset(formation_time == "monthly") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 17)
+
+cluster_18 <- setup_grid |>
+  subset(sv_lag == "3m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 18)
+
+cluster_19 <- setup_grid |>
+  subset(sv_lag == "6m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 19)
+
+cluster_20 <- setup_grid |>
+  subset(include_utilities == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 20)
+
+cluster_21 <- setup_grid |>
+  subset(include_utilities == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 21)
+
+cluster_22 <- setup_grid |>
+  subset(drop_bookequity == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 22)
+
+cluster_23 <- setup_grid |>
+  subset(drop_bookequity == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 23)
+
+cluster_24 <- setup_grid |>
+  subset(drop_price_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 24)
+
+cluster_25 <- setup_grid |>
+  subset(drop_price_at == 1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 25)
+
+cluster_26 <- setup_grid |>
+  subset(drop_price_at == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 26)
+
+cluster_27 <- setup_grid |>
+  subset(drop_stock_age_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 27)
+
+cluster_28 <- setup_grid |>
+  subset(drop_stock_age_at == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 28)
+
+cluster_29 <- setup_grid |>
+  subset(n_portfolios_secondary == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 29)
+
+cluster_30 <- setup_grid |>
+  subset(n_portfolios_secondary == 5) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 30)
+
+# Append all clusters to one file 
+cluster_data <- cluster_1 |>
+  rbind(cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+        cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+        cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30)
+
+rm(cluster_1, cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+   cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+   cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30)
+
+tic()
+
+counter = 1 
+
+# Bootstrap the return differences between long-short portfolio returns between both tapes --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  #----------------------------------------------------------------------------------------------------
+  # Step A: Get the time-series of the monthly long-short portfolio returns and the corresponding paths
+  
+  #Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+  
+  # Collect the CIZ time-series info (only differences in months where the reinvestment assumption was altered)
+  timeseries_CIZ_new_m <- open_dataset(paste0("Data/full_timeseries_CIZ_new_m/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_new_m = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Collect the SIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Merge the time-series info 
+  timeseries_merged <- timeseries_CIZ_new_m |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_new_m - premium_SIZ_SIZ) * 100 ) |>                        # as premium is in decimal
+    select(-starts_with("premium_"))
+  
+  # Unique index for the months 
+  timeseries_merged_month_index <- timeseries_merged |>
+    select(month) |>
+    arrange(month) |>
+    group_by(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           month_index = cumsum(number)) |>
+    select(month, month_index) 
+  
+  timeseries_merged <- timeseries_merged |>
+    left_join(timeseries_merged_month_index, by = c("month")) |>
+    select(-month) |>
+    rename(month = month_index) |>
+    relocate(ID, month, raw_difference) |>
+    mutate(ID = as.integer(ID)) 
+  
+  # Clear data 
+  rm(timeseries_CIZ_new_m, timeseries_SIZ_SIZ)
+  
+  # Get the matrix of paths for this SV 
+  cluster_paths_sv <- cluster_data |>
+    subset(sv == sorting_variable) |>
+    select(-sv)
+  
+  cluster_data_matrix <- data.matrix(cluster_paths_sv)
+  ls_data_all <- data.matrix(timeseries_merged)
+  colnames(ls_data_all) <- c("ID", "month", "raw_difference")
+  
+  #-----------------------------------------------------------------------------
+  # Step B: Select the paths based on our clusters 
+  
+  # Set the number of draws from each cluster 
+  number_draws <- 10
+  
+  # Repeat the following steps in a loop (repetitions in our bootstrap)
+  
+  for (rep_step in 1:10000){
+    
+    #print(rep_step)
+    
+    # Start with the first cluster and select paths 
+    selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == 1))
+    selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+    
+    random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+    
+    random_sample_cluster_no_overlap <- random_sample_cluster
+    random_sample_aggregated <- random_sample_cluster
+    
+    # Sample from the methodological paths over the 21 cluster 
+    for (i in 2:30){
+      
+      # Select only the matrix part for that cluster 
+      selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == i))
+      selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+      
+      # Make sure that we sample new paths not yet selected 
+      
+      # Identify duplicate rows 
+      combined_matrix <- rbind(selected_cluster_data_matrix,random_sample_cluster_no_overlap)
+      sum_duplicates <- sum(duplicated(combined_matrix), na.rm = TRUE)
+      duplicates <- data.matrix(combined_matrix[duplicated(combined_matrix), ])
+      #print(sum_duplicates)
+      
+      if(sum_duplicates > 0){
+        
+        no_overlap_selected_matrix <- as.matrix(anti_join(as.data.frame(selected_cluster_data_matrix), as.data.frame(duplicates), by =c("V1")))
+        
+        random_sample_cluster <- data.matrix(sample(no_overlap_selected_matrix, number_draws))
+      }
+      
+      else {
+        random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+      }
+      
+      # Aggregate results 
+      random_sample_aggregated <- rbind(random_sample_aggregated,random_sample_cluster )
+      random_sample_cluster_no_overlap <- rbind(random_sample_cluster_no_overlap, random_sample_cluster)
+    }
+    
+    sum_duplicates <- sum(duplicated(random_sample_aggregated), na.rm = TRUE)
+    #print(sum_duplicates)
+    
+    if(rep_step == 1) {
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated_all_reps <- cbind(random_sample_aggregated, rep_matrix)
+    }
+    else{
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated <- cbind(random_sample_aggregated, rep_matrix)
+      random_sample_aggregated_all_reps <- rbind(random_sample_aggregated_all_reps, random_sample_aggregated)
+    }
+    
+  }
+  
+  #-----------------------------------------------------------------------------------------------
+  # Step C: Compute the mean differences across all paths selected in each repetition 
+  month_vector <- unique(timeseries_merged$month)
+  num_months <- length(month_vector)
+  
+  for (months in 1:num_months){
+    
+    print(months)
+    
+    # Get the raw differences for the month under investigation 
+    ls_data_month <- timeseries_merged |> subset(month == months) |> select(-month)
+    
+    # Get the raw differences only for the paths we selected 
+    colnames(random_sample_aggregated_all_reps) <- c("ID", "Rep")
+    ls_data_month_selected <- as.matrix(left_join(as.data.frame(random_sample_aggregated_all_reps), as.data.frame(ls_data_month), by =c("ID")))
+    ls_data_month_selected <- ls_data_month_selected[!rowSums(is.na(ls_data_month_selected)),]
+    
+    ls_data_month_selected <- as.data.frame(ls_data_month_selected) |>
+      arrange(Rep, ID) |>
+      group_by(Rep)    |>
+      mutate(diff_rep = mean(raw_difference, na.rm = TRUE), 
+             number = 1, 
+             index = cumsum(number), 
+             month = months) |>
+      subset(index == 1) |>
+      ungroup() |>
+      select(Rep, month, diff_rep)
+    
+    if(months == 1) {
+      sv_months_boot_results <- ls_data_month_selected
+    }
+    else{
+      sv_months_boot_results <- sv_months_boot_results |>
+        rbind(ls_data_month_selected)
+    }
+    
+  }
+  
+  # Step D: Compute the share of months with significantly different long-short portfolio returns: 
+  sv_boot_results <- sv_months_boot_results |>
+    arrange(month) |>
+    group_by(month) |>
+    mutate(lower_diff_1 = quantile(diff_rep,probs=0.005),
+           lower_diff_5 = quantile(diff_rep,probs=0.025), 
+           lower_diff_10 = quantile(diff_rep,probs=0.05),
+           upper_diff_1 = quantile(diff_rep,probs=0.995), 
+           upper_diff_5 = quantile(diff_rep,probs=0.975), 
+           upper_diff_10 = quantile(diff_rep,probs=0.95), 
+           number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month, lower_diff_1, lower_diff_5, lower_diff_10, upper_diff_1, upper_diff_5, upper_diff_10) |>
+    mutate(ind_sig_diff_1 = ifelse(lower_diff_1 > 0 & upper_diff_1 > 0, 1, 0),
+           ind_sig_diff_1 = ifelse(lower_diff_1 < 0 & upper_diff_1 < 0, 1, ind_sig_diff_1),
+           ind_sig_diff_5 = ifelse(lower_diff_5 > 0 & upper_diff_5 > 0, 1, 0),
+           ind_sig_diff_5 = ifelse(lower_diff_5 < 0 & upper_diff_5 < 0, 1, ind_sig_diff_5),
+           ind_sig_diff_10 = ifelse(lower_diff_10 > 0 & upper_diff_10 > 0, 1, 0),
+           ind_sig_diff_10 = ifelse(lower_diff_10 < 0 & upper_diff_10 < 0, 1, ind_sig_diff_10),
+           share_sig_diff_1 = sum(ind_sig_diff_1) / n(), 
+           share_sig_diff_5 = sum(ind_sig_diff_5) / n(), 
+           share_sig_diff_10 = sum(ind_sig_diff_10) / n()) |>
+    select(month, share_sig_diff_1, share_sig_diff_5, share_sig_diff_10, ind_sig_diff_1, ind_sig_diff_5, ind_sig_diff_10) |>
+    mutate(SV = sorting_variable) |>
+    rename(month_index = month) |>
+    left_join(timeseries_merged_month_index, by = c("month_index")) |>
+    select(-month_index)
+  
+  rm(timeseries_merged_month_index)
+  
+  # Aggregate across sorting variables 
+  if(counter == 1) {
+    
+    boot_results_q_reinv <- sv_boot_results
+  }
+  
+  else{
+    boot_results_q_reinv <- rbind(boot_results_q_reinv, sv_boot_results)
+  }
+  
+  counter = counter + 1
+  
+  # Store data
+  boot_results_q_reinv |> dbWriteTable(conn = data_crsp_changes, name = "share_sig_bootstrap_quarterly_reinv", value = _, overwrite = TRUE)
+  
+}
+
+toc()
+
+
+
+
+
+
+
+
+
+
+
+# B) Continue with the monthly sorting variables ------------------------------------------------------------------------------------------------------
+# Note that we have different data frequencies for different sorting variables and, thus, different choices for forks depending on the data frequency
+# -----------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+# Identify Sorting variables over which we loop --------------------------------
+filter_variables <- c("sv_csi", "sv_52w", "sv_abr", "sv_mom", "sv_rmom", "sv_me", "sv_ami", "sv_beta", 
+                      "sv_bfp", "sv_dtv", "sv_iskew", "sv_ivol", "sv_mdr", "sv_srev", "sv_tur", "sv_rev")
+
+# Assign clusters based on the choices of decision forks ------------------------
+
+cluster_1 <- setup_grid |>
+  subset(n_portfolios_main == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 1)
+
+cluster_2 <- setup_grid |>
+  subset(n_portfolios_main == 10) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 2)
+
+cluster_3 <- setup_grid |>
+  subset(value_weighted == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 3)
+
+cluster_4 <- setup_grid |>
+  subset(value_weighted == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 4)
+
+cluster_5 <- setup_grid |>
+  subset(drop_earnings == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 5)
+
+cluster_6 <- setup_grid |>
+  subset(drop_earnings == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 6)
+
+cluster_7 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 7)
+
+cluster_8 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 8)
+
+cluster_9 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 9)
+
+cluster_10 <- setup_grid |>
+  subset(include_financials == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 10)
+
+cluster_11 <- setup_grid |>
+  subset(include_financials == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 11)
+
+cluster_12 <- setup_grid |>
+  subset(sorting_method == "dbl_dep") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 12)
+
+cluster_13 <- setup_grid |>
+  subset(sorting_method == "dbl_ind") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 13)
+
+cluster_14 <- setup_grid |>
+  subset(sorting_method == "single") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 14)
+
+cluster_15 <- setup_grid |>
+  subset(exchanges == "NYSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 15)
+
+cluster_16 <- setup_grid |>
+  subset(exchanges == "NYSE|NASDAQ|AMEX") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 16)
+
+cluster_17 <- setup_grid |>
+  subset(formation_time == "monthly") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 17)
+
+cluster_18 <- setup_grid |>
+  subset(sv_lag == "1m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 18)
+
+cluster_19 <- setup_grid |>
+  subset(sv_lag == "3m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 19)
+
+cluster_20 <- setup_grid |>
+  subset(sv_lag == "6m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 20)
+
+cluster_21 <- setup_grid |>
+  subset(include_utilities == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 21)
+
+cluster_22 <- setup_grid |>
+  subset(include_utilities == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 22)
+
+cluster_23 <- setup_grid |>
+  subset(drop_bookequity == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 23)
+
+cluster_24 <- setup_grid |>
+  subset(drop_bookequity == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 24)
+
+cluster_25 <- setup_grid |>
+  subset(drop_price_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 25)
+
+cluster_26 <- setup_grid |>
+  subset(drop_price_at == 1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 26)
+
+cluster_27 <- setup_grid |>
+  subset(drop_price_at == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 27)
+
+cluster_28 <- setup_grid |>
+  subset(drop_stock_age_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 28)
+
+cluster_29 <- setup_grid |>
+  subset(drop_stock_age_at == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 29)
+
+cluster_30 <- setup_grid |>
+  subset(n_portfolios_secondary == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 30)
+
+cluster_31 <- setup_grid |>
+  subset(n_portfolios_secondary == 5) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 31)
+
+# Append all clusters to one file 
+cluster_data <- cluster_1 |>
+  rbind(cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+        cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+        cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30, cluster_31)
+
+rm(cluster_1, cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+   cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+   cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30, cluster_31)
+
+tic()
+
+counter = 1 
+
+# Bootstrap the return differences between long-short portfolio returns between both tapes --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  #----------------------------------------------------------------------------------------------------
+  # Step A: Get the time-series of the monthly long-short portfolio returns and the corresponding paths
+  
+  #Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+  
+  # Collect the CIZ time-series info 
+  timeseries_CIZ_new_m <- open_dataset(paste0("Data/full_timeseries_CIZ_new_m/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_new_m = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Collect the SIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Merge the time-series info 
+  timeseries_merged <- timeseries_CIZ_new_m |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_new_m - premium_SIZ_SIZ) * 100 ) |>                        # as premium is in decimal
+    select(-starts_with("premium_"))
+  
+  # Unique index for the months 
+  timeseries_merged_month_index <- timeseries_merged |>
+    select(month) |>
+    arrange(month) |>
+    group_by(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           month_index = cumsum(number)) |>
+    select(month, month_index) 
+  
+  timeseries_merged <- timeseries_merged |>
+    left_join(timeseries_merged_month_index, by = c("month")) |>
+    select(-month) |>
+    rename(month = month_index) |>
+    relocate(ID, month, raw_difference) |>
+    mutate(ID = as.integer(ID)) 
+  
+  # Clear data 
+  rm(timeseries_CIZ_new_m, timeseries_SIZ_SIZ)
+  
+  # Get the matrix of paths for this SV 
+  cluster_paths_sv <- cluster_data |>
+    subset(sv == sorting_variable) |>
+    select(-sv)
+  
+  cluster_data_matrix <- data.matrix(cluster_paths_sv)
+  ls_data_all <- data.matrix(timeseries_merged)
+  colnames(ls_data_all) <- c("ID", "month", "raw_difference")
+  
+  #-----------------------------------------------------------------------------
+  # Step B: Select the paths based on our clusters 
+  
+  # Set the number of draws from each cluster 
+  number_draws <- 15
+  
+  # Repeat the following steps in a loop (repetitions in our bootstrap)
+  
+  for (rep_step in 1:10000){
+    
+    #print(rep_step)
+    
+    # Start with the first cluster and select paths 
+    selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == 1))
+    selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+    
+    random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+    
+    random_sample_cluster_no_overlap <- random_sample_cluster
+    random_sample_aggregated <- random_sample_cluster
+    
+    # Sample from the methodological paths over the 21 cluster 
+    for (i in 2:31){
+      
+      # Select only the matrix part for that cluster 
+      selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == i))
+      selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+      
+      # Make sure that we sample new paths not yet selected 
+      
+      # Identify duplicate rows 
+      combined_matrix <- rbind(selected_cluster_data_matrix,random_sample_cluster_no_overlap)
+      sum_duplicates <- sum(duplicated(combined_matrix), na.rm = TRUE)
+      duplicates <- data.matrix(combined_matrix[duplicated(combined_matrix), ])
+      #print(sum_duplicates)
+      
+      if(sum_duplicates > 0){
+        
+        no_overlap_selected_matrix <- as.matrix(anti_join(as.data.frame(selected_cluster_data_matrix), as.data.frame(duplicates), by =c("V1")))
+        
+        random_sample_cluster <- data.matrix(sample(no_overlap_selected_matrix, number_draws))
+      }
+      
+      else {
+        random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+      }
+      
+      # Aggregate results 
+      random_sample_aggregated <- rbind(random_sample_aggregated,random_sample_cluster )
+      random_sample_cluster_no_overlap <- rbind(random_sample_cluster_no_overlap, random_sample_cluster)
+    }
+    
+    sum_duplicates <- sum(duplicated(random_sample_aggregated), na.rm = TRUE)
+    #print(sum_duplicates)
+    
+    if(rep_step == 1) {
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated_all_reps <- cbind(random_sample_aggregated, rep_matrix)
+    }
+    else{
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated <- cbind(random_sample_aggregated, rep_matrix)
+      random_sample_aggregated_all_reps <- rbind(random_sample_aggregated_all_reps, random_sample_aggregated)
+    }
+    
+  }
+  
+  #-----------------------------------------------------------------------------------------------
+  # Step C: Compute the mean differences across all paths selected in each repetition 
+  month_vector <- unique(timeseries_merged$month)
+  num_months <- length(month_vector)
+  
+  for (months in 1:num_months){
+    
+    print(months)
+    
+    # Get the raw differences for the month under investigation 
+    ls_data_month <- timeseries_merged |> subset(month == months) |> select(-month)
+    
+    # Get the raw differences only for the paths we selected 
+    colnames(random_sample_aggregated_all_reps) <- c("ID", "Rep")
+    ls_data_month_selected <- as.matrix(left_join(as.data.frame(random_sample_aggregated_all_reps), as.data.frame(ls_data_month), by =c("ID")))
+    ls_data_month_selected <- ls_data_month_selected[!rowSums(is.na(ls_data_month_selected)),]
+    
+    ls_data_month_selected <- as.data.frame(ls_data_month_selected) |>
+      arrange(Rep, ID) |>
+      group_by(Rep)    |>
+      mutate(diff_rep = mean(raw_difference, na.rm = TRUE), 
+             number = 1, 
+             index = cumsum(number), 
+             month = months) |>
+      subset(index == 1) |>
+      ungroup() |>
+      select(Rep, month, diff_rep)
+    
+    if(months == 1) {
+      sv_months_boot_results <- ls_data_month_selected
+    }
+    else{
+      sv_months_boot_results <- sv_months_boot_results |>
+        rbind(ls_data_month_selected)
+    }
+    
+  }
+  
+  # Step D: Compute the share of months with significantly different long-short portfolio returns: 
+  sv_boot_results <- sv_months_boot_results |>
+    arrange(month) |>
+    group_by(month) |>
+    mutate(lower_diff_1 = quantile(diff_rep,probs=0.005),
+           lower_diff_5 = quantile(diff_rep,probs=0.025), 
+           lower_diff_10 = quantile(diff_rep,probs=0.05),
+           upper_diff_1 = quantile(diff_rep,probs=0.995), 
+           upper_diff_5 = quantile(diff_rep,probs=0.975), 
+           upper_diff_10 = quantile(diff_rep,probs=0.95), 
+           number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month, lower_diff_1, lower_diff_5, lower_diff_10, upper_diff_1, upper_diff_5, upper_diff_10) |>
+    mutate(ind_sig_diff_1 = ifelse(lower_diff_1 > 0 & upper_diff_1 > 0, 1, 0),
+           ind_sig_diff_1 = ifelse(lower_diff_1 < 0 & upper_diff_1 < 0, 1, ind_sig_diff_1),
+           ind_sig_diff_5 = ifelse(lower_diff_5 > 0 & upper_diff_5 > 0, 1, 0),
+           ind_sig_diff_5 = ifelse(lower_diff_5 < 0 & upper_diff_5 < 0, 1, ind_sig_diff_5),
+           ind_sig_diff_10 = ifelse(lower_diff_10 > 0 & upper_diff_10 > 0, 1, 0),
+           ind_sig_diff_10 = ifelse(lower_diff_10 < 0 & upper_diff_10 < 0, 1, ind_sig_diff_10),
+           share_sig_diff_1 = sum(ind_sig_diff_1) / n(), 
+           share_sig_diff_5 = sum(ind_sig_diff_5) / n(), 
+           share_sig_diff_10 = sum(ind_sig_diff_10) / n()) |>
+    select(month, share_sig_diff_1, share_sig_diff_5, share_sig_diff_10, ind_sig_diff_1, ind_sig_diff_5, ind_sig_diff_10) |>
+    mutate(SV = sorting_variable) |>
+    rename(month_index = month) |>
+    left_join(timeseries_merged_month_index, by = c("month_index")) |>
+    select(-month_index)
+  
+  rm(timeseries_merged_month_index)
+  
+  # Aggregate across sorting variables 
+  if(counter == 1) {
+    
+    boot_results_m_reinv <- sv_boot_results
+  }
+  
+  else{
+    boot_results_m_reinv <- rbind(boot_results_m_reinv, sv_boot_results)
+  }
+  
+  counter = counter + 1
+  
+  # Store data
+  boot_results_m_reinv |> dbWriteTable(conn = data_crsp_changes, name = "share_sig_bootstrap_monthly_reinv", value = _, overwrite = TRUE)
+  
+}
+
+toc()
+
+
+    
+    
+    
+
+
+# C) Yearly sorting variables -------------------------------------------------------------------------------------------------------------------------
+# Note that we have different data frequencies for different sorting variables and, thus, different choices for forks depending on the data frequency
+# -----------------------------------------------------------------------------------------------------------------------------------------------------
+
+# Identify Sorting variables over which we loop --------------------------------
+filter_variables <- c("sv_cdi", "sv_dbe", "sv_dcol", "sv_dfnl", "sv_ndf", "sv_nef", "sv_nxf", "sv_adm",  
+                      "sv_eprd", "sv_hr", "sv_kzi", "sv_lfe", "sv_ol", "sv_rdm", "sv_rer", "sv_tan", "sv_ww", "sv_aci", 
+                      "sv_ag", "sv_dinv", "sv_dnoa", "sv_dpia", "sv_dwc", "sv_ig", "sv_noa", "sv_oa", "sv_pta", "sv_ato", 
+                      "sv_bl", "sv_cbop", "sv_cto", "sv_gpa", "sv_o", "sv_ope", "sv_tbi", "sv_z", "sv_am", "sv_bm", "sv_cfm", 
+                      "sv_dm", "sv_ebm", "sv_em", "sv_ndm", "sv_npy", "sv_ocm", "sv_sm")
+
+# Assign clusters based on the choices of decision forks ------------------------
+
+cluster_1 <- setup_grid |>
+  subset(n_portfolios_main == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 1)
+
+cluster_2 <- setup_grid |>
+  subset(n_portfolios_main == 10) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 2)
+
+cluster_3 <- setup_grid |>
+  subset(value_weighted == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 3)
+
+cluster_4 <- setup_grid |>
+  subset(value_weighted == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 4)
+
+cluster_5 <- setup_grid |>
+  subset(drop_earnings == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 5)
+
+cluster_6 <- setup_grid |>
+  subset(drop_earnings == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 6)
+
+cluster_7 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 7)
+
+cluster_8 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 8)
+
+cluster_9 <- setup_grid |>
+  subset(drop_smallNYSE_at == 0.2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 9)
+
+cluster_10 <- setup_grid |>
+  subset(include_financials == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 10)
+
+cluster_11 <- setup_grid |>
+  subset(include_financials == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 11)
+
+cluster_12 <- setup_grid |>
+  subset(sorting_method == "dbl_dep") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 12)
+
+cluster_13 <- setup_grid |>
+  subset(sorting_method == "dbl_ind") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 13)
+
+cluster_14 <- setup_grid |>
+  subset(sorting_method == "single") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 14)
+
+cluster_15 <- setup_grid |>
+  subset(exchanges == "NYSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 15)
+
+cluster_16 <- setup_grid |>
+  subset(exchanges == "NYSE|NASDAQ|AMEX") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 16)
+
+cluster_17 <- setup_grid |>
+  subset(formation_time == "FF") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 17)
+
+cluster_18 <- setup_grid |>
+  subset(formation_time == "monthly") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 18)
+
+cluster_19 <- setup_grid |>
+  subset(sv_lag == "3m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 19)
+
+cluster_20 <- setup_grid |>
+  subset(sv_lag == "6m") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 20)
+
+cluster_21 <- setup_grid |>
+  subset(sv_lag == "FF") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 21)
+
+cluster_22 <- setup_grid |>
+  subset(include_utilities == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 22)
+
+cluster_23 <- setup_grid |>
+  subset(include_utilities == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 23)
+
+cluster_24 <- setup_grid |>
+  subset(drop_bookequity == "TRUE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 24)
+
+cluster_25 <- setup_grid |>
+  subset(drop_bookequity == "FALSE") |>
+  select(ID, sv) |>
+  mutate(cluster_id = 25)
+
+cluster_26 <- setup_grid |>
+  subset(drop_price_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 26)
+
+cluster_27 <- setup_grid |>
+  subset(drop_price_at == 1) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 27)
+
+cluster_28 <- setup_grid |>
+  subset(drop_price_at == 5) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 28)
+
+cluster_29 <- setup_grid |>
+  subset(drop_stock_age_at == 0) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 29)
+
+cluster_30 <- setup_grid |>
+  subset(drop_stock_age_at == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 30)
+
+cluster_31 <- setup_grid |>
+  subset(n_portfolios_secondary == 2) |>
+  select(ID, sv) |>
+  mutate(cluster_id = 31)
+
+cluster_32 <- setup_grid |>
+  subset(n_portfolios_secondary == 5) |>
+  select(ID, sv)|>
+  mutate(cluster_id = 32)
+
+
+# Append all clusters to one file 
+cluster_data <- cluster_1 |>
+  rbind(cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+        cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+        cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30, cluster_31, cluster_32)
+
+rm(cluster_1, cluster_2, cluster_3, cluster_4, cluster_5, cluster_6, cluster_7, cluster_8, cluster_9, cluster_10, cluster_11, 
+   cluster_12, cluster_13, cluster_14, cluster_15, cluster_16, cluster_17, cluster_18, cluster_19, cluster_20, cluster_21, 
+   cluster_22, cluster_23, cluster_24, cluster_25, cluster_26, cluster_27, cluster_28, cluster_29, cluster_30, cluster_31, cluster_32)
+
+tic()
+
+counter = 1 
+
+# Bootstrap the return differences between long-short portfolio returns between both tapes --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  #----------------------------------------------------------------------------------------------------
+  # Step A: Get the time-series of the monthly long-short portfolio returns and the corresponding paths
+  
+  #Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+  
+  # Collect the CIZ time-series info (only differences in months where the reinvestment assumption was altered)
+  timeseries_CIZ_new_m <- open_dataset(paste0("Data/full_timeseries_CIZ_new_m/sorting_variable=", 
+                                              sorting_variable)) |> 
+    select(ID, month, premium_CIZ_new_m = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Collect the SIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Merge the time-series info 
+  timeseries_merged <- timeseries_CIZ_new_m |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_new_m - premium_SIZ_SIZ) * 100 ) |>                        # as premium is in decimal
+    select(-starts_with("premium_"))
+  
+  # Unique index for the months 
+  timeseries_merged_month_index <- timeseries_merged |>
+    select(month) |>
+    arrange(month) |>
+    group_by(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month) |>
+    arrange(month) |>
+    mutate(number = 1, 
+           month_index = cumsum(number)) |>
+    select(month, month_index) 
+  
+  timeseries_merged <- timeseries_merged |>
+    left_join(timeseries_merged_month_index, by = c("month")) |>
+    select(-month) |>
+    rename(month = month_index) |>
+    relocate(ID, month, raw_difference) |>
+    mutate(ID = as.integer(ID)) 
+  
+  # Clear data 
+  rm(timeseries_CIZ_new_m, timeseries_SIZ_SIZ)
+  
+  # Get the matrix of paths for this SV 
+  cluster_paths_sv <- cluster_data |>
+    subset(sv == sorting_variable) |>
+    select(-sv)
+  
+  cluster_data_matrix <- data.matrix(cluster_paths_sv)
+  ls_data_all <- data.matrix(timeseries_merged)
+  colnames(ls_data_all) <- c("ID", "month", "raw_difference")
+  
+  #-----------------------------------------------------------------------------
+  # Step B: Select the paths based on our clusters 
+  
+  # Set the number of draws from each cluster 
+  number_draws <- 20
+  
+  # Repeat the following steps in a loop (repetitions in our bootstrap)
+  
+  for (rep_step in 1:10000){
+    
+    #print(rep_step)
+    
+    # Start with the first cluster and select paths 
+    selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == 1))
+    selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+    
+    random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+    
+    random_sample_cluster_no_overlap <- random_sample_cluster
+    random_sample_aggregated <- random_sample_cluster
+    
+    # Sample from the methodological paths over the 21 cluster 
+    for (i in 2:32){
+      
+      # Select only the matrix part for that cluster 
+      selected_cluster_data_matrix <- data.matrix(cluster_paths_sv |> subset(cluster_id == i))
+      selected_cluster_data_matrix <- data.matrix(selected_cluster_data_matrix[,1])
+      
+      # Make sure that we sample new paths not yet selected 
+      
+      # Identify duplicate rows 
+      combined_matrix <- rbind(selected_cluster_data_matrix,random_sample_cluster_no_overlap)
+      sum_duplicates <- sum(duplicated(combined_matrix), na.rm = TRUE)
+      duplicates <- data.matrix(combined_matrix[duplicated(combined_matrix), ])
+      #print(sum_duplicates)
+      
+      if(sum_duplicates > 0){
+        
+        no_overlap_selected_matrix <- as.matrix(anti_join(as.data.frame(selected_cluster_data_matrix), as.data.frame(duplicates), by =c("V1")))
+        
+        random_sample_cluster <- data.matrix(sample(no_overlap_selected_matrix, number_draws))
+      }
+      
+      else {
+        random_sample_cluster <- data.matrix(sample(selected_cluster_data_matrix, number_draws))
+      }
+      
+      # Aggregate results 
+      random_sample_aggregated <- rbind(random_sample_aggregated,random_sample_cluster )
+      random_sample_cluster_no_overlap <- rbind(random_sample_cluster_no_overlap, random_sample_cluster)
+    }
+    
+    sum_duplicates <- sum(duplicated(random_sample_aggregated), na.rm = TRUE)
+    #print(sum_duplicates)
+    
+    if(rep_step == 1) {
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated_all_reps <- cbind(random_sample_aggregated, rep_matrix)
+    }
+    else{
+      rep_matrix <- data.matrix(rep_vector <- rep(rep_step, nrow(random_sample_aggregated)))
+      random_sample_aggregated <- cbind(random_sample_aggregated, rep_matrix)
+      random_sample_aggregated_all_reps <- rbind(random_sample_aggregated_all_reps, random_sample_aggregated)
+    }
+    
+  }
+  
+  #-----------------------------------------------------------------------------------------------
+  # Step C: Compute the mean differences across all paths selected in each repetition 
+  month_vector <- unique(timeseries_merged$month)
+  num_months <- length(month_vector)
+  
+  for (months in 1:num_months){
+    
+    print(months)
+    
+    # Get the raw differences for the month under investigation 
+    ls_data_month <- timeseries_merged |> subset(month == months) |> select(-month)
+    
+    # Get the raw differences only for the paths we selected 
+    colnames(random_sample_aggregated_all_reps) <- c("ID", "Rep")
+    ls_data_month_selected <- as.matrix(left_join(as.data.frame(random_sample_aggregated_all_reps), as.data.frame(ls_data_month), by =c("ID")))
+    ls_data_month_selected <- ls_data_month_selected[!rowSums(is.na(ls_data_month_selected)),]
+    
+    ls_data_month_selected <- as.data.frame(ls_data_month_selected) |>
+      arrange(Rep, ID) |>
+      group_by(Rep)    |>
+      mutate(diff_rep = mean(raw_difference, na.rm = TRUE), 
+             number = 1, 
+             index = cumsum(number), 
+             month = months) |>
+      subset(index == 1) |>
+      ungroup() |>
+      select(Rep, month, diff_rep)
+    
+    if(months == 1) {
+      sv_months_boot_results <- ls_data_month_selected
+    }
+    else{
+      sv_months_boot_results <- sv_months_boot_results |>
+        rbind(ls_data_month_selected)
+    }
+    
+  }
+  
+  # Step D: Compute the share of months with significantly different long-short portfolio returns: 
+  sv_boot_results <- sv_months_boot_results |>
+    arrange(month) |>
+    group_by(month) |>
+    mutate(lower_diff_1 = quantile(diff_rep,probs=0.005),
+           lower_diff_5 = quantile(diff_rep,probs=0.025), 
+           lower_diff_10 = quantile(diff_rep,probs=0.05),
+           upper_diff_1 = quantile(diff_rep,probs=0.995), 
+           upper_diff_5 = quantile(diff_rep,probs=0.975), 
+           upper_diff_10 = quantile(diff_rep,probs=0.95), 
+           number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    select(month, lower_diff_1, lower_diff_5, lower_diff_10, upper_diff_1, upper_diff_5, upper_diff_10) |>
+    mutate(ind_sig_diff_1 = ifelse(lower_diff_1 > 0 & upper_diff_1 > 0, 1, 0),
+           ind_sig_diff_1 = ifelse(lower_diff_1 < 0 & upper_diff_1 < 0, 1, ind_sig_diff_1),
+           ind_sig_diff_5 = ifelse(lower_diff_5 > 0 & upper_diff_5 > 0, 1, 0),
+           ind_sig_diff_5 = ifelse(lower_diff_5 < 0 & upper_diff_5 < 0, 1, ind_sig_diff_5),
+           ind_sig_diff_10 = ifelse(lower_diff_10 > 0 & upper_diff_10 > 0, 1, 0),
+           ind_sig_diff_10 = ifelse(lower_diff_10 < 0 & upper_diff_10 < 0, 1, ind_sig_diff_10),
+           share_sig_diff_1 = sum(ind_sig_diff_1) / n(), 
+           share_sig_diff_5 = sum(ind_sig_diff_5) / n(), 
+           share_sig_diff_10 = sum(ind_sig_diff_10) / n()) |>
+    select(month, share_sig_diff_1, share_sig_diff_5, share_sig_diff_10, ind_sig_diff_1, ind_sig_diff_5, ind_sig_diff_10) |>
+    mutate(SV = sorting_variable) |>
+    rename(month_index = month) |>
+    left_join(timeseries_merged_month_index, by = c("month_index")) |>
+    select(-month_index)
+  
+  rm(timeseries_merged_month_index)
+  
+  # Aggregate across sorting variables 
+  if(counter == 1) {
+    
+    boot_results_y_reinv <- sv_boot_results
+  }
+  
+  else{
+    boot_results_y_reinv <- rbind(boot_results_y_reinv, sv_boot_results)
+  }
+  
+  counter = counter + 1
+  
+  # Store data
+  boot_results_y_reinv |> dbWriteTable(conn = data_crsp_changes, name = "share_sig_bootstrap_yearly_reinv", value = _, overwrite = TRUE)
+  
+  
+}
+
+toc()
+    
+    
+
+# Inspect results 
+boot_results_m <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_monthly_reinv")
+boot_results_q <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_quarterly_reinv")
+boot_results_y <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_yearly_reinv")
+
+boot_results <- boot_results_m |>
+  rbind(boot_results_q, boot_results_y) |>
+  mutate(av_sig_one = mean(share_sig_diff_1), 
+         av_sig_five = mean(share_sig_diff_5), 
+         av_sig_ten = mean(share_sig_diff_10)) 
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
+
+
+
+    
