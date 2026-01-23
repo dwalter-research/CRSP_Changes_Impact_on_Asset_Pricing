@@ -1,0 +1,266 @@
+
+# Decompose monthly return differences 
+
+# Packages ---------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(dbplyr)
+library(RPostgres)
+library(stringr)
+library(xtable)
+library(miceadds)
+library(DBI)
+library(ggplot2)
+library(tikzDevice)
+library(ggpubr)
+library(scales)
+library(gridExtra)
+library(grid)
+library(slider)
+library(lmtest)
+library(monotonicity)
+library(sandwich)
+library(plm)
+library(stargazer)
+library(sensemakr)
+library(broom)
+library(xtable)
+library(moments)
+library(stats)
+library(lubridate)
+library(plotly)
+library(scatterplot3d)
+#library(hrbrthemes)
+
+
+# Options -----------------------------------------------------------------
+source("z_functions_figures.R")
+
+# Load Data --------------------------------------------------------------------
+
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+options("digits" = 4)
+
+nber_recession <- dbReadTable(data_crsp_changes, "nber_recession")
+crsp_distribution_dates <- dbReadTable(data_crsp_changes, "crsp_distribution_dates")
+
+
+# --------------------------------------------------------------------------------------------------------------
+# 1. SIZ vs. CIZ version of CRSP: Correlations in each month between both determinants-------------------------- 
+# --------------------------------------------------------------------------------------------------------------
+
+corr_data <- crsp_distribution_dates |>
+  select(permno, month, div_per_share_m, cum_ret_m, cum_ret_abs_m) |>
+  left_join(crsp_comparison_update, by = c("permno", "month")) |>
+  subset(indicator_difference == 1) |>
+  mutate(div_per_share_m = ifelse(is.infinite(div_per_share_m), NA_real_, div_per_share_m), 
+         cum_ret_m = ifelse(is.infinite(cum_ret_m), NA_real_, cum_ret_m), 
+         cum_ret_abs_m = ifelse(is.infinite(cum_ret_abs_m), NA_real_, cum_ret_abs_m)) |>
+  drop_na(cum_ret_m) |>
+  drop_na(div_per_share_m) |>
+  arrange(month, permno) |>
+  group_by(month) |>
+  arrange(month, permno) |>
+  mutate(corr = cor(div_per_share_m, cum_ret_m), 
+         corr_abs = cor(div_per_share_m, cum_ret_abs_m), 
+         number = 1, 
+         index = cumsum(number)) |>
+  ungroup() |>
+  subset(index == 1) |>
+  arrange(month) |>
+  mutate(mean_corr = mean(corr), 
+         mean_corr_abs = mean(corr_abs), 
+         month = as.POSIXct(month), 
+         q_5 = quantile(corr, probs = 0.05), 
+         q_10 = quantile(corr, probs = 0.10), 
+         q_25 = quantile(corr, probs = 0.25), 
+         q_75 = quantile(corr, probs = 0.75), 
+         q_90 = quantile(corr, probs = 0.90), 
+         q_95 = quantile(corr, probs = 0.95))
+
+
+# 3-month rolling correlation over time ----------------------------------------
+
+for(i in 1:3) {
+  
+  print(i)
+  
+  corr_lag <- corr_data |>
+    select(month, corr, corr_abs) |>
+    mutate(month = month %m+% months(i)) |>
+    rename(corr_lag = corr, 
+           corr_abs_lag = corr_abs)
+  
+  if (i==1) {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      rename(corr_sum_3 = corr_lag, 
+             corr_abs_sum_3 = corr_abs_lag)
+    
+    rm(corr_lag)
+    
+  } else {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      mutate(corr_sum_3 = corr_sum_3 + corr_lag, 
+             corr_abs_sum_3 = corr_abs_sum_3 + corr_abs_lag) |>
+      select(-corr_lag, -corr_abs_lag)
+    
+    rm(corr_lag)
+  }
+}
+
+# 12-month rolling correlation over time ---------------------------------------
+
+for(i in 1:12) {
+  
+  print(i)
+  
+  corr_lag <- corr_data |>
+    select(month, corr, corr_abs) |>
+    mutate(month = month %m+% months(i)) |>
+    rename(corr_lag = corr, 
+           corr_abs_lag = corr_abs)
+  
+  if (i==1) {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      rename(corr_sum_12 = corr_lag, 
+             corr_abs_sum_12 = corr_abs_lag)
+    
+    rm(corr_lag)
+    
+  } else {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      mutate(corr_sum_12 = corr_sum_12 + corr_lag, 
+             corr_abs_sum_12 = corr_abs_sum_12 + corr_abs_lag) |>
+      select(-corr_lag, -corr_abs_lag)
+    
+    rm(corr_lag)
+  }
+}
+
+# 3-year rolling correlation over time -----------------------------------------
+
+for(i in 1:36) {
+  
+  print(i)
+  
+  corr_lag <- corr_data |>
+    select(month, corr, corr_abs) |>
+    mutate(month = month %m+% months(i)) |>
+    rename(corr_lag = corr, 
+           corr_abs_lag = corr_abs)
+  
+  if (i==1) {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      rename(corr_sum_36 = corr_lag, 
+             corr_abs_sum_36 = corr_abs_lag)
+    
+    rm(corr_lag)
+    
+  } else {
+    
+    corr_data <- corr_data |>
+      left_join(corr_lag, by = c("month")) |>
+      mutate(corr_sum_36 = corr_sum_36 + corr_lag, 
+             corr_abs_sum_36 = corr_abs_sum_36 + corr_abs_lag) |>
+      select(-corr_lag, -corr_abs_lag)
+    
+    rm(corr_lag)
+  }
+}
+
+corr_data <- corr_data |>
+  arrange(month) |>
+  mutate(corr_3_m = corr_sum_3 / 3,
+         corr_12_m = corr_sum_12 / 12, 
+         corr_36_m = corr_sum_12 / 36,
+         corr_abs_3_m = corr_abs_sum_3 / 3, 
+         corr_abs_12_m = corr_abs_sum_12 / 12, 
+         corr_abs_36_m = corr_abs_sum_36 / 12)
+
+colors <- c("1-Month" = "#6495ED", "12-Month Rolling Average" = "darkred", "36-Month Rolling Average" = "black")
+
+# Transform recession indicator ------------------------------------------------
+# Lag by one month 
+nber_recession_lag <- nber_recession |>
+  select(month, rec_indicator) |>
+  mutate(month = month %m+% months(1)) |>
+  select(month, rec_indicator_lag = rec_indicator)
+
+# Add change indicator
+nber_recession <- nber_recession |> 
+  left_join(nber_recession_lag, by = c("month")) |>
+  arrange(month) |>
+  mutate(change = rec_indicator - rec_indicator_lag) |> 
+  filter(month >= as.Date("1926-01-01")) |>
+  select(-rec_indicator_lag, -rec_indicator)
+
+# Collect starts and ends
+nber_recession_periods <- tibble("start" = nber_recession |>  
+                                   filter(change == 1) |> 
+                                   mutate(month = month %m-% months(1)) |> 
+                                   pull(month),
+                                 "end" = nber_recession |> 
+                                   filter(change == -1) |> 
+                                   pull(month)) |>
+  mutate(start = as.POSIXct(start), 
+         end = as.POSIXct(end))
+
+# Plot correlation over time ---------------------------------------------------
+corr_figure <-ggplot(data = corr_data, aes(x = month))+
+  geom_line(aes(y=corr, color ="1-Month"))+
+  geom_line(aes(y=corr_12_m, color ="12-Month Rolling Average"), linewidth =1)+
+  geom_line(aes(y=corr_36_m, color ="36-Month Rolling Average"), linewidth=1)+
+  ylab("Cross-Sectional Correlation") +
+  xlab("") +
+  theme(axis.title.y = element_text(size = 13, vjust = 1.5, hjust = 0.5), 
+        axis.text.y = element_text(size = 12, vjust = 1.5, hjust = 0.5),
+        axis.text.x = element_text(size = 12, vjust = 0, hjust = 0.5),
+        legend.text = element_text(size = 12), 
+        legend.margin=margin(0,0,0,0), 
+        legend.box.margin=margin(-7,-7,-7,-7)) +
+  scale_y_continuous(breaks = scales::pretty_breaks(n = 9)) +
+  labs(color = "") +
+  scale_color_manual(values = colors)  # +
+  #geom_rect(data = nber_recession_periods, inherit.aes = FALSE,
+  #          aes(xmin = start,
+   #             xmax = end, 
+    #            ymin = -Inf,
+     #           ymax = Inf), alpha = 0.2)
+
+corr_figure
+
+# Save output 
+
+# Figure containing the time-series of the cross-sectional correlation
+tikz("00_plots/tex/Corr_Determinants_Time_Series.tex",
+     standAlone = T, width = 6, height = 2.75)
+grid.arrange(corr_figure, nrow=1)
+dev.off()
+
+setwd("./00_plots")
+system(paste0("lualatex tex/Corr_Determinants_Time_Series.tex"))
+system(paste0("rm Corr_Determinants_Time_Series.log"))
+system(paste0("rm Corr_Determinants_Time_Series.aux"))
+setwd(dirname(getwd()))
+
+
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
+
+
