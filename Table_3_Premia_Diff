@@ -1,0 +1,328 @@
+# Packages --------------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(xtable)
+library(moments)
+
+
+# Data --------------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+# Comparison data 
+sort_comparison <- dbReadTable(data_crsp_changes, "sort_comparison")
+
+# MAD data
+mad_crosssection <- dbReadTable(data_crsp_changes, "mad_full_crosssection")
+mad_crosssection_modified <- dbReadTable(data_crsp_changes, "mad_full_crosssection_modified")
+mad_crosssection_least_corr <- dbReadTable(data_crsp_changes, "mad_full_crosssection_least_corr")
+
+# Low correlation paths 
+least_correlated_paths_siz <- dbReadTable(data_crsp_changes, "least_absolute_correlated_paths_siz")
+
+# CRSP and Ret SVs
+crsp_sv <- dbReadTable(data_crsp_changes, "construction_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_ret_sv <- dbReadTable(data_crsp_changes, "crsp_ret_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+
+# Plotting function -----------------------------------------------------
+# Wrap columnnames
+wrap_columnnames <- function(text) {
+  for(i in 1:length(text)) {
+    if(text[[i]] %in% c("Group", "Type")) {
+      next
+    } else if(text[[i]] == "SIZ_mean") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{Mean}_\\text{SIZ}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "CIZ_mean") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{Mean}_\\text{CIZ}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "n_1bp") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{N}_\\text{1bp}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "n_10bp") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{N}_\\text{10bp}$}" # to get subscripts, etc.
+    } else {
+      text[[i]] <- paste0("\\multicolumn{1}{r}{", text[[i]], "}") 
+    }
+  }
+  
+  return(text)
+}
+
+print_tex_table <- function(data, file = NA, include_break_line = TRUE) {
+  # Layout horizontal lines
+  additional_layout <- list() 
+  additional_layout$pos <- as.list(data |> nrow() - 1)
+  additional_layout$command <- as.vector(rep("\\midrule ", length(additional_layout$pos)), mode = "character")
+  
+  
+  # Actual printing
+  if(is.na(file)) {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          booktabs = TRUE,
+          add.to.row = if(include_break_line) additional_layout else NULL,
+          sanitize.colnames.function = wrap_columnnames)
+  } else {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          file = paste0(file, ".tex"),
+          booktabs = TRUE,
+          add.to.row = if(include_break_line) additional_layout else NULL,
+          sanitize.colnames.function = wrap_columnnames)
+  }
+}
+
+# Wrap numbers
+wrap_numbers <- function(data, number) {
+  gsub(number, paste0("\\\\multicolumn{1}{c}{", format(number, big.mark = ","), "}"), x = data)
+}
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the SIZ tape of CRSP ------------------------------------
+# ------------------------------------------------------------------------------
+
+# Table 03a ---------------------------------------------------------------
+# Prepare premia
+premia_data <- sort_comparison |> 
+  mutate(Diff. = abs(abs(mean_SIZ_SIZ) - abs(mean_CIZ_CIZ))) |> 
+  group_by(SV) |> 
+  summarize(Group = unique(group),
+            n_1bp = sum(Diff. > 0.01, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            n_10bp = sum(Diff. > 0.1, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            AD = mean(Diff., na.rm = T)*100,
+            Ratio = AD / ((abs(mean(mean_SIZ_SIZ, na.rm = TRUE)) + abs(mean(mean_CIZ_CIZ, na.rm = TRUE)))/2), 
+            Q90 = quantile(Diff., 0.90)*100,
+            Q95 = quantile(Diff., 0.95)*100,
+            #mean_SIZ = abs(mean(mean_SIZ_SIZ)),
+            #mean_CIZ = abs(mean(mean_CIZ_CIZ)),
+            .groups = "drop")
+
+data_per_group <- premia_data |> 
+  select(-SV) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~mean(.x)),
+            .groups = "drop") |> 
+  arrange(Group)
+
+table_overall <- premia_data |> 
+  select(-SV) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+table <- data_per_group |> 
+  bind_rows(table_overall)
+
+# Print table 
+table |> 
+  print_tex_table(file = "00_tables/03a_diff_premia")
+
+
+# Table 03b ---------------------------------------------------------------
+data_per_type <- premia_data |> 
+  mutate(CRSP_variable = SV %in% crsp_sv,
+         CRSP_ret_variable = SV %in% crsp_ret_sv)
+
+nonCRSP_row <- data_per_type |> 
+  filter(!CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Non-CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_row <- data_per_type |> 
+  filter(CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_ret_row <- data_per_type |> 
+  filter(CRSP_ret_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Return-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+# Print table 
+nonCRSP_row |> 
+  bind_rows(CRSP_row) |> 
+  bind_rows(CRSP_ret_row) |> 
+  print_tex_table(file = "00_tables/03b_diff_premia_types",
+                  include_break_line = FALSE)
+
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the modified CIZ tape of CRSP ---------------------------
+# ------------------------------------------------------------------------------
+
+# Table 03a_modified -----------------------------------------------------------
+# Prepare premia
+premia_data_modified <- sort_comparison |> 
+  mutate(Diff. = abs(abs(mean_CIZ_CIZ) - abs(mean_CIZ_payret))) |> 
+  group_by(SV) |> 
+  summarize(Group = unique(group),
+            n_1bp = sum(Diff. > 0.01, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            n_10bp = sum(Diff. > 0.1, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            AD = mean(Diff., na.rm = T)*100,
+            Ratio = AD / ((abs(mean(mean_CIZ_CIZ, na.rm = TRUE)) + abs(mean(mean_CIZ_payret, na.rm = TRUE)))/2), 
+            Q90 = quantile(Diff., 0.90, na.rm = TRUE)*100,
+            Q95 = quantile(Diff., 0.95, na.rm = TRUE)*100,
+            #mean_SIZ = abs(mean(mean_SIZ_SIZ)),
+            #mean_CIZ = abs(mean(mean_CIZ_CIZ)),
+            .groups = "drop")
+
+data_per_group_modified <- premia_data_modified |> 
+  select(-SV) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~mean(.x)),
+            .groups = "drop") |> 
+  arrange(Group)
+
+table_overall_modified <- premia_data_modified |> 
+  select(-SV) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+table_modified <- data_per_group_modified |> 
+  bind_rows(table_overall_modified)
+
+# Print table 
+table_modified |> 
+  print_tex_table(file = "00_tables/03a_modified_diff_premia")
+
+
+# Table 03b ---------------------------------------------------------------
+data_per_type_modified <- premia_data_modified |> 
+  mutate(CRSP_variable = SV %in% crsp_sv,
+         CRSP_ret_variable = SV %in% crsp_ret_sv)
+
+nonCRSP_row_modified <- data_per_type_modified |> 
+  filter(!CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Non-CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_row_modified <- data_per_type_modified |> 
+  filter(CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_ret_row_modified <- data_per_type_modified |> 
+  filter(CRSP_ret_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Return-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+# Print table 
+nonCRSP_row_modified |> 
+  bind_rows(CRSP_row_modified) |> 
+  bind_rows(CRSP_ret_row_modified) |> 
+  print_tex_table(file = "00_tables/03b_modified_diff_premia_types",
+                  include_break_line = FALSE)
+
+
+
+
+# ------------------------------------------------------------------------------
+# CIZ tape of CRSP vs. the SIZ tape of CRSP -only least correlated paths -------
+# ------------------------------------------------------------------------------
+
+# Only select low correlation paths 
+sort_comparison_least_corr <- sort_comparison |>
+  left_join(least_correlated_paths_siz |> select(ID) |> mutate(ind_least_corr = 1, ID = as.integer(ID)), by = c("ID")) |>
+  mutate(ind_least_corr = ifelse(is.na(ind_least_corr), 0, ind_least_corr)) |>
+  subset(ind_least_corr == 1) |>
+  select(-ind_least_corr)
+
+# Table 03a ---------------------------------------------------------------
+# Prepare premia
+premia_data <- sort_comparison_least_corr |> 
+  mutate(Diff. = abs(abs(mean_SIZ_SIZ) - abs(mean_CIZ_CIZ))) |> 
+  group_by(SV) |> 
+  summarize(Group = unique(group),
+            n_1bp = sum(Diff. > 0.01, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            n_10bp = sum(Diff. > 0.1, na.rm =  T) / sum(!is.na(Diff.)) * 100,
+            AD = mean(Diff., na.rm = T)*100,
+            Ratio = AD / ((abs(mean(mean_SIZ_SIZ, na.rm = TRUE)) + abs(mean(mean_CIZ_CIZ, na.rm = TRUE)))/2), 
+            Q90 = quantile(Diff., 0.90)*100,
+            Q95 = quantile(Diff., 0.95)*100,
+            #mean_SIZ = abs(mean(mean_SIZ_SIZ)),
+            #mean_CIZ = abs(mean(mean_CIZ_CIZ)),
+            .groups = "drop")
+
+data_per_group <- premia_data |> 
+  select(-SV) |> 
+  group_by(Group) |> 
+  summarize(across(everything(), ~mean(.x)),
+            .groups = "drop") |> 
+  arrange(Group)
+
+table_overall_least_corr <- premia_data |> 
+  select(-SV) |> 
+  summarize(Group = "Overall",
+            across(-Group, ~ mean(.x)))
+
+table <- data_per_group |> 
+  bind_rows(table_overall_least_corr)
+
+# Print table 
+table |> 
+  print_tex_table(file = "00_tables/03a_diff_premia_least_corr")
+
+
+# Table 03b ---------------------------------------------------------------
+data_per_type <- premia_data |> 
+  mutate(CRSP_variable = SV %in% crsp_sv,
+         CRSP_ret_variable = SV %in% crsp_ret_sv)
+
+nonCRSP_row <- data_per_type |> 
+  filter(!CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Non-CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_row <- data_per_type |> 
+  filter(CRSP_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "CRSP-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+CRSP_ret_row <- data_per_type |> 
+  filter(CRSP_ret_variable) |> 
+  select(n_1bp:Q95) |> 
+  summarize(Type = "Return-Based SVs",
+            across(-Type, ~ mean(.x)))
+
+# Print table 
+nonCRSP_row |> 
+  bind_rows(CRSP_row) |> 
+  bind_rows(CRSP_ret_row) |> 
+  print_tex_table(file = "00_tables/03b_diff_premia_types_least_corr",
+                  include_break_line = FALSE)
+
+
+
+# ------------------------------------------------------------------------------
+# Overview table ---------------------------------------------------------------
+# ------------------------------------------------------------------------------
+
+# Print table 
+table_overall |> print_tex_table(file = "00_tables/diff_premia_overview_ciz_siz")
+table_overall_least_corr |> print_tex_table(file = "00_tables/diff_premia_overview_ciz_siz_least_corr")
+table_overall_modified |> print_tex_table(file = "00_tables/diff_premia_overview_ciz_ciz_modified")
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
