@@ -1,0 +1,411 @@
+
+# Download basic data to investigate changes in CRSP
+
+# Packages ---------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+
+
+library(DBI)
+library(tikzDevice)
+library(ggpubr)
+library(scales)
+library(gridExtra)
+library(grid)
+
+# Load Data --------------------------------------------------------------------
+
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+options("digits" = 4)
+
+crsp_comparison_daily <- dbReadTable(data_crsp_changes, "crsp_comparison_daily") 
+crsp_comparison_monthly <-  dbReadTable(data_crsp_changes, "crsp_comparison_monthly") 
+crsp_delistings <- dbReadTable(data_crsp_changes, "crsp_delistings")
+
+
+# 1. Replicate monthly new returns from daily new returns ----------------------
+# 1.1 Prepare monhtly return data 
+stopifnot(crsp_comparison_monthly |>
+  distinct(permno, month) |> 
+  nrow() == nrow(crsp_comparison_monthly|> drop_na(permno)))
+
+crsp_monthly_data <- crsp_comparison_monthly |>
+  select(permno, month, ret_excess_new, ret_excess_old) |> 
+  drop_na(ret_excess_new) 
+
+rm(crsp_comparison_monthly)
+
+# TODO: PW found this to not be used in the current version
+# crsp_monthly_data_last_obs <- crsp_monthly_data |>
+#   select(permno, month) |>
+#   arrange(permno, month) |> 
+#   group_by(permno) |>
+#   slice_tail(n = 1) |> 
+#   ungroup() |> 
+#   rename(last_month = month)
+
+
+# 1.2 Prepare Delisting returns 
+# There are some extremely large differences if the delisting return is in the next month (first trading day of the new month) -> A bit more than 3000 observations -> CRSP monthly returns seem to have a problem here (potentially also daily ones?) -> investigate more thoroughly later 
+
+# Check for duplicates 
+stopifnot(crsp_delistings |>
+  distinct(permno) |>
+  nrow() == nrow(crsp_delistings))
+
+delisting_data_daily <- crsp_delistings |>
+  drop_na(delret) |>
+  mutate(month_delistingdt = floor_date(delistingdt, "month"),
+         month_deldlydt = floor_date(deldlydt, "month"),
+         month_delamtdt = floor_date(delamtdt, "month"),
+         diff = month_delistingdt - month_deldlydt,
+         diff_2 = delistingdt - delamtdt) |>
+  relocate(permno, delistingdt, deldlydt, delamtdt, month_delistingdt, month_deldlydt, diff, diff_2)  |>
+  arrange(diff, permno, diff_2) |>
+  mutate(ind_del_amount_later = if_else(abs(diff_2) >= 30, 1, 0),
+         ind_del_last_day_month = if_else(diff != 0, 1, 0),
+         delret = ifelse(abs(diff_2) >= 30, NA_real_, delret)) |>
+  rename(date = delistingdt,
+         month = month_delistingdt) |>
+  select(permno, date, delret, month, ind_del_amount_later, ind_del_last_day_month)
+
+rm(crsp_delistings)
+
+# TODO: PW found this to not be used in the current version
+# # Sometimes the delisting amount is paid years after the delisting date -> a few observations for which we then observe later large differences -> delisting amounts get incorporated in hindsight into returns when the delisting amount is known years after : 562 observations
+# delisting_data_monthly <- delisting_data_daily |>
+#   arrange(permno) |>
+#   left_join(crsp_monthly_data_last_obs, by = c("permno"))  |>
+#   mutate(diff = month - last_month, 
+#          max_diff = max(diff, na.rm=TRUE)) |>
+#   arrange(diff) |>
+#   select(-diff, -max_diff, -last_month, -date) 
+#   
+# 
+# crsp_monthly_data_clean <- crsp_monthly_data |>
+#   left_join(delisting_data_monthly |> select(permno, month, ind_del_amount_later, ind_del_last_day_month), by = c("permno", "month")) |>
+#   mutate(ind_del_last_day_month = ifelse(is.na(ind_del_last_day_month), 0, ind_del_last_day_month), 
+#          ind_del_amount_later = ifelse(is.na(ind_del_amount_later), 0, ind_del_amount_later)) 
+# #|>
+# #  subset(indicator_delisting_next_month == 0) |>
+# #  select(-indicator_delisting_next_month)
+# 
+# rm(crsp_monthly_data_last_obs)
+  
+
+# 2. Calculate monthly returns out of daily returns from the old tape ----------
+
+# Dataset with daily returns (old tape) and delisting returns and indicators  
+stopifnot(crsp_comparison_daily |>
+            distinct(permno, date) |> 
+            nrow() == nrow(crsp_comparison_daily |> drop_na(permno)))
+
+daily_crsp_returns <- crsp_comparison_daily |>
+  select(permno, date, ret_new, ret_old) |>
+  left_join(delisting_data_daily, by = c("permno", "date"))  |>
+  group_by(permno, month) |>
+  mutate(delist_dummy = any(!is.na(delret))) |>
+  ungroup() |> 
+  select(-month)
+
+rm(crsp_comparison_daily, delisting_data_daily)
+
+
+# Compounding returns over the month (without delisting returns) ---------------
+crsp_comparison_data_compounded <- daily_crsp_returns |>
+  arrange(permno, date) |>
+  mutate(log_ret = log(1 + ret_new), 
+         month = floor_date(date, "month")) |>
+  group_by(permno, month) |>
+  summarize(ret_monthly_daily_1 = (exp(sum(log_ret, na.rm = TRUE)) - 1) * 100,
+            .groups = "drop")
+
+  
+# Compounding returns over the month with delisting returns
+crsp_comparison_data_compounded_delistings <- daily_crsp_returns |>
+  arrange(permno, date) |>
+  mutate(indicator_delist = ifelse(!is.na(delret), 1,0), 
+         ret = ret / 100, 
+         ret = ifelse(indicator_delist == 1, (((1 + ret) * (1 + delret)) -1), ret), 
+         log_ret = log(1+ ret), 
+         norm_ret = 1 + ret, 
+         month = floor_date(date, "month")) |>
+  group_by(permno, month) |>
+  mutate(cum_prod_ret = cumprod(norm_ret), 
+         cum_log_ret = sum(log_ret, na.rm = TRUE), 
+         ret_monthly_daily_1 = (exp(cum_log_ret) -1) * 100, 
+         ret_monthly_daily_2 = round2((exp(cum_log_ret) -1) * 100,4), 
+         ret_monthly_daily_3 = (cum_prod_ret -1) * 100, 
+         ret_monthly_daily_4 = round2(((cum_prod_ret -1) * 100),4), 
+         number = 1, 
+         index = cumsum(number), 
+         max_number = max(index)) |>
+  ungroup() |>
+  subset(index == max_number) |>
+  select(-number, -index, - log_ret, - cum_log_ret, -ret, -indicator_delist, -date)
+
+rm(daily_crsp_returns)
+
+# 1.4 Compare with monthly returns from the new tape 
+
+# Only adjusting for delistings 
+comparison_data_d <- crsp_monthly_data_clean |>
+  left_join(crsp_comparison_data_d, by = c("permno", "month"))  |>
+  drop_na(mthret, ret) |>
+  arrange(permno, month) |>
+  mutate(num = 1, 
+         index = cumsum(num), 
+         total = max(index), 
+         diff_rep = mthret - ret_del, 
+         diff_old = mthret - ret, 
+         ind_diff_rep = ifelse(abs(diff_rep) > 0, 1, 0),
+         ind_diff_rep_tol = ifelse(abs(diff_rep) > 0.001, 1, 0),
+         ind_diff_old = ifelse(abs(diff_old) > 0, 1, 0),
+         ind_diff_old_tol = ifelse(abs(diff_old) > 0.001, 1, 0),
+         sum_diff_rep = sum(ind_diff_rep, na.rm = TRUE), 
+         sum_diff_rep_tol = sum(ind_diff_rep_tol, na.rm = TRUE), 
+         sum_diff_old = sum(ind_diff_old, na.rm = TRUE), 
+         sum_diff_old_tol = sum(ind_diff_old_tol, na.rm = TRUE), 
+         share_diff_rep = sum_diff_rep / total, 
+         share_diff_rep_tol = sum_diff_rep_tol / total, 
+         share_diff_old = sum_diff_old / total, 
+         share_diff_old_tol = sum_diff_old_tol / total, 
+         identifier = 1) |>
+  arrange(diff_rep)
+
+comparison_data_d_mean_diff_1 <- comparison_data_d |>
+  select(permno, month, diff_old, ind_diff_old_tol) |>
+  subset(ind_diff_old_tol == 1) |>
+  mutate(mean_diff_old = mean(abs(diff_old), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-diff_old,-ind_diff_old_tol, -permno, -month, -index)
+
+comparison_data_d_mean_diff_2 <- comparison_data_d |>
+  select(permno, month, diff_rep, ind_diff_rep_tol) |>
+  subset(ind_diff_rep_tol == 1) |>
+  mutate(mean_diff_rep = mean(abs(diff_rep), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-ind_diff_rep_tol, -diff_rep, -permno, -month, -index)
+
+comparison_data_d <- comparison_data_d |>
+  left_join(comparison_data_d_mean_diff_1, by = c("identifier"))  |>
+  left_join(comparison_data_d_mean_diff_2, by = c("identifier"))  |>
+  select(-identifier)
+
+rm(comparison_data_d_mean_diff_1, comparison_data_d_mean_diff_2)
+
+# Only compounding returns (timing of distributions)
+comparison_data_c <- crsp_monthly_data |>
+  left_join(crsp_comparison_data_c, by = c("permno", "month"))  |>
+  drop_na(mthret, ret) |>
+  arrange(permno, month) |>
+  mutate(num = 1, 
+         index = cumsum(num), 
+         total = max(index), 
+         diff_rep = mthret - ret_monthly_daily_2, 
+         diff_old = mthret - ret, 
+         ind_diff_rep = ifelse(abs(diff_rep) > 0, 1, 0),
+         ind_diff_rep_tol = ifelse(abs(diff_rep) > 0.001, 1, 0),
+         ind_diff_old = ifelse(abs(diff_old) > 0, 1, 0),
+         ind_diff_old_tol = ifelse(abs(diff_old) > 0.001, 1, 0),
+         sum_diff_rep = sum(ind_diff_rep, na.rm = TRUE), 
+         sum_diff_rep_tol = sum(ind_diff_rep_tol, na.rm = TRUE), 
+         sum_diff_old = sum(ind_diff_old, na.rm = TRUE), 
+         sum_diff_old_tol = sum(ind_diff_old_tol, na.rm = TRUE), 
+         share_diff_rep = sum_diff_rep / total, 
+         share_diff_rep_tol = sum_diff_rep_tol / total, 
+         share_diff_old = sum_diff_old / total, 
+         share_diff_old_tol = sum_diff_old_tol / total, 
+         identifier = 1) |>
+  arrange(diff_rep)
+
+comparison_data_c_mean_diff_1 <- comparison_data_c |>
+  select(permno, month, diff_old, ind_diff_old_tol) |>
+  subset(ind_diff_old_tol == 1) |>
+  mutate(mean_diff_old = mean(abs(diff_old), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-diff_old,-ind_diff_old_tol, -permno, -month, -index)
+  
+comparison_data_c_mean_diff_2 <- comparison_data_c |>
+  select(permno, month, diff_rep, ind_diff_rep_tol) |>
+  subset(ind_diff_rep_tol == 1) |>
+  mutate(mean_diff_rep = mean(abs(diff_rep), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-ind_diff_rep_tol, -diff_rep, -permno, -month, -index)
+
+comparison_data_c <- comparison_data_c |>
+  left_join(comparison_data_c_mean_diff_1, by = c("identifier"))  |>
+  left_join(comparison_data_c_mean_diff_2, by = c("identifier"))  |>
+  select(-identifier)
+
+rm(comparison_data_c_mean_diff_1, comparison_data_c_mean_diff_2)
+
+# Compounding returns and delistings
+comparison_data_c_d <- crsp_monthly_data |>
+  left_join(crsp_comparison_data_c_d, by = c("permno", "month"))  |>
+  drop_na(mthret, ret) |>
+  arrange(permno, month) |>
+  mutate(num = 1, 
+         index = cumsum(num), 
+         total = max(index), 
+         diff_rep = mthret - ret_monthly_daily_2, 
+         diff_old = mthret - ret, 
+         ind_diff_rep = ifelse(abs(diff_rep) > 0.001, 1, 0),
+         ind_diff_rep_tol = ifelse(abs(diff_rep) > 0.001, 1, 0),
+         ind_diff_old = ifelse(abs(diff_old) > 0.001, 1, 0),
+         ind_diff_old_tol = ifelse(abs(diff_old) > 0.001, 1, 0),
+         sum_diff_rep = sum(ind_diff_rep, na.rm = TRUE), 
+         sum_diff_rep_tol = sum(ind_diff_rep_tol, na.rm = TRUE), 
+         sum_diff_old = sum(ind_diff_old, na.rm = TRUE), 
+         sum_diff_old_tol = sum(ind_diff_old_tol, na.rm = TRUE), 
+         share_diff_rep = sum_diff_rep / total, 
+         share_diff_rep_tol = sum_diff_rep_tol / total, 
+         share_diff_old = sum_diff_old / total, 
+         share_diff_old_tol = sum_diff_old_tol / total, #
+         identifier = 1) |>
+  arrange(diff_rep)
+
+comparison_data_c_d_mean_diff_1 <- comparison_data_c_d |>
+  select(permno, month, diff_old, ind_diff_old_tol) |>
+  subset(ind_diff_old_tol == 1) |>
+  mutate(mean_diff_old = mean(abs(diff_old), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-diff_old, -ind_diff_old_tol, -permno, -month, -index)
+
+comparison_data_c_d_mean_diff_2 <- comparison_data_c_d |>
+  select(permno, month, diff_rep, ind_diff_rep_tol) |>
+  subset(ind_diff_rep_tol == 1) |>
+  mutate(mean_diff_rep = mean(abs(diff_rep), na.rm = TRUE), 
+         identifier = 1, 
+         index = cumsum(identifier)) |>
+  subset(index == 1) |>
+  select(-ind_diff_rep_tol, -diff_rep, -permno, -month, -index)
+
+comparison_data_c_d <- comparison_data_c_d |>
+  left_join(comparison_data_c_d_mean_diff_1, by = c("identifier"))  |>
+  left_join(comparison_data_c_d_mean_diff_2, by = c("identifier"))  |>
+  select(-identifier)
+
+rm(comparison_data_c_d_mean_diff_1, comparison_data_c_d_mean_diff_2, crsp_monthly_data)
+
+
+# Plot based on the differences 
+
+bar_comparison_data <- comparison_data_c |>
+  mutate(number = 1, 
+         index = cumsum(number), 
+         bar_name = "Diff. between SIZ and CIZ") |>
+  subset(index == 1) |>
+  select(bar_name, share_diff_old_tol, mean_diff_old) |>
+  rename(share_diff = share_diff_old_tol, 
+         mean_diff = mean_diff_old) |>
+  mutate(share_diff = round(share_diff * 100, 2), 
+         mean_diff = round(mean_diff, 4), 
+         share_diff_label = paste0(format(share_diff, nsmall=2, scientific = FALSE), "\\%"), 
+         mean_diff_label = paste0(format(mean_diff, nsmall=4, scientific = FALSE), "\\%"))
+
+bar_comparison_data_d <- comparison_data_d |>
+  mutate(number = 1, 
+         index = cumsum(number), 
+         bar_name = "Diff. adj. for delistings") |>
+  subset(index == 1) |>
+  select(bar_name, share_diff_rep_tol, mean_diff_rep) |>
+  rename(share_diff = share_diff_rep_tol, 
+         mean_diff = mean_diff_rep) |>
+  mutate(share_diff = round(share_diff * 100, 2), 
+         mean_diff = round(mean_diff, 4), 
+         share_diff_label = paste0(format(share_diff, nsmall=2, scientific = FALSE), "\\%"), 
+         mean_diff_label = paste0(format(mean_diff, nsmall=4, scientific = FALSE), "\\%"))
+
+bar_comparison_data_c <- comparison_data_c |>
+  mutate(number = 1, 
+         index = cumsum(number), 
+         bar_name = "Diff. adj. for timing of distributions") |>
+  subset(index == 1) |>
+  select(bar_name, share_diff_rep_tol, mean_diff_rep) |>
+  rename(share_diff = share_diff_rep_tol, 
+         mean_diff = mean_diff_rep) |>
+  mutate(share_diff = round(share_diff * 100, 4), 
+         mean_diff = round(mean_diff, 4), 
+         share_diff_label = paste0(format(share_diff, nsmall=4, scientific = FALSE), "\\%"), 
+         mean_diff_label = paste0(format(mean_diff, nsmall=4, scientific = FALSE), "\\%"))
+
+bar_comparison_data_c_d <- comparison_data_c_d |>
+  mutate(number = 1, 
+         index = cumsum(number), 
+         bar_name = "Diff. adj. for delistings and timing of distributions") |>
+  subset(index == 1) |>
+  select(bar_name, share_diff_rep_tol, mean_diff_rep) |>
+  rename(share_diff = share_diff_rep_tol, 
+         mean_diff = mean_diff_rep) |>
+  mutate(share_diff = round(share_diff * 100, 4), 
+         mean_diff = round(mean_diff, 4), 
+         share_diff_label = paste0(format(share_diff, nsmall=4, scientific = FALSE), "\\%"), 
+         mean_diff_label = paste0(format(mean_diff, nsmall=4, scientific = FALSE), "\\%"))
+  
+bar_comparison_data <- bar_comparison_data |>
+  rbind(bar_comparison_data_d) |>
+  rbind(bar_comparison_data_c_d) 
+
+rm(bar_comparison_data_c, bar_comparison_data_c_d)
+
+
+# Create bar plot with labels - Share of different observations with tolerance level
+bar_diff_share <- ggplot(bar_comparison_data, aes(x = reorder(str_wrap(bar_name, 20), -share_diff),y = share_diff, fill = "#6495ED")) + 
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = share_diff_label), nudge_y = 0.75) +
+  ylab("Share of different obs. - SIZ vs. CIZ") +
+  xlab("") + 
+  theme(legend.position="none") + 
+  scale_fill_manual(values = c("#6495ED","#6495ED","#6495ED")) + 
+  labs(x = NULL,
+       y = "Share of different obs. - SIZ vs. CIZ",
+       title = NULL,
+       subtitle = paste("Panel A: Share of return differences \\vspace{4mm}") )
+
+bar_diff_share
+
+# Create bar plot with labels - Mean difference
+bar_diff_ret <- ggplot(bar_comparison_data, aes(x = reorder(str_wrap(bar_name, 20), -mean_diff),y = mean_diff, fill = "#6495ED")) + 
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = mean_diff_label), nudge_y = 0.01) +
+  ylab("Mean absolute difference in returns") +
+  xlab("") + 
+  theme(legend.position="none") + 
+  scale_fill_manual(values = c("#6495ED","#6495ED","#6495ED")) + 
+  labs(x = NULL,
+       y = "Mean absolute difference in returns",
+       title = NULL,
+       subtitle = paste("Panel B: Mean absolute difference in returns \\vspace{4mm}"))
+
+bar_diff_ret
+
+# Figure: Plot production --------------------------------------------
+tikz("00_plots/tex/P_01_Share_Different_Calculation.tex",
+     standAlone = T, width = 6.5, height = 3)
+grid.arrange(bar_diff_share, bar_diff_ret, ncol=2)
+dev.off()
+
+setwd("./00_plots")
+system(paste0("lualatex tex/P_01_Share_Different_Calculation.tex"))
+system(paste0("rm P_01_Share_Different_Calculation.log"))
+system(paste0("rm P_01_Share_Different_Calculation.aux"))
+setwd(dirname(getwd()))
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_nse_comparison)
