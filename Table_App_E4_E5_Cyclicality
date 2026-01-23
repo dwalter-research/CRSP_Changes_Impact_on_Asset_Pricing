@@ -1,0 +1,671 @@
+
+# Investigate differences in the cyclicality of long-short returns based on the old and new CRSP tapes 
+
+
+# Packages and Options ----------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(dbplyr)
+library(RPostgres)
+library(lubridate)
+library(broom)
+library(xtable)
+library(moments)
+library(readxl)
+library(arrow)
+library(lmtest)
+library(sandwich)
+
+options(scipen = 999)
+
+# Databases ---------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                                      "Data/data_crsp_changes.sqlite", 
+                                      extended_types = TRUE)
+
+# Cutoff date
+sample_start <- as.Date("1968-01-01")
+sample_end <- as.Date("2023-12-31")
+
+# Load the cyclicality indicators and standardize coefficinets 
+
+nber_recession <- dbReadTable(data_crsp_changes, "nber_recession")
+
+consumption_monthly <- dbReadTable(data_crsp_changes, "consumption_monthly") |>
+  filter(month >= as.Date(sample_start) & month <= as.Date(sample_end)) |>
+  select(month, c_growth_lag)|>
+  mutate(mean_c_growth_lag = mean(c_growth_lag), 
+         sd_c_growth_lag = sd(c_growth_lag), 
+         c_growth_lag = (c_growth_lag - mean_c_growth_lag) / sd_c_growth_lag) |>
+  select(-mean_c_growth_lag, -sd_c_growth_lag)
+
+# Grids
+setup_grid <- read_feather("Data/cluster_grid.feather") |>
+  rename(sv = sorting_variable)
+
+setup_grid_small <- read_feather("Data/cluster_grid_small.feather")
+
+
+# Identify Sorting variables over which we loop --------------------------------
+filter_variables <- c("sv_cdi", "sv_csi", "sv_dbe", "sv_dcol", "sv_dfnl", "sv_ndf", "sv_nef", "sv_nxf", "sv_adm", "sv_cfv", 
+                           "sv_eprd", "sv_hr", "sv_kzi", "sv_lfe", "sv_ol", "sv_rdm", "sv_rer", "sv_tan", "sv_ww", "sv_aci", 
+                           "sv_ag", "sv_dinv", "sv_dnoa", "sv_dpia", "sv_dwc", "sv_ig", "sv_noa", "sv_oa", "sv_pta", "sv_52w", 
+                           "sv_abr", "sv_mom", "sv_rmom", "sv_rs", "sv_sue", "sv_tes", "sv_ato", "sv_bl", "sv_cbop", "sv_cto", 
+                           "sv_gpa", "sv_o", "sv_ope", "sv_roa", "sv_roe", "sv_tbi", "sv_z", "sv_me", "sv_ami", "sv_beta", 
+                           "sv_bfp", "sv_dtv", "sv_iskew", "sv_ivol", "sv_mdr", "sv_srev", "sv_tur", "sv_am", "sv_bm", "sv_cfm", 
+                           "sv_dm", "sv_ebm", "sv_em", "sv_ndm", "sv_npy", "sv_ocm", "sv_rev", "sv_sm")
+
+# Functions for the analysis ----------------------------------------------------
+
+# Regression function 1 
+reg_function1 <- function(dependent, independent) {
+  lm(dependent ~ independent) |> 
+    coeftest(x = _, vcov = NeweyWest) |> 
+    tidy() |> 
+    filter(term == "independent") |> 
+    select(estimate, statistic, std.error) 
+}
+
+# Regression function 2 
+reg_function2 <- function(dependent, independent) {
+  lm(dependent ~ independent) |> 
+    coeftest(x = _, vcov = NeweyWest) |> 
+    tidy() |>
+    filter(term == "(Intercept)")  |>
+    select(estimate, statistic) 
+}
+
+# Function to run the regressions and only return the variables of interest for each cyclicality proxy 
+return_cyclicality <- function(data, NBER_proxy, dp_proxy, c_growth_proxy, vs_proxy) {
+  
+  # Bring in the Cyclicality proxy and standardize coefficients 
+  
+  if(NBER_proxy) {
+    
+  data <- data |>
+    left_join(nber_recession, by = c("month")) |>
+    rename(proxy_cycle = rec_indicator) 
+  
+  # Regressions for SIZ 
+  data1 <- data |>
+    arrange(ID, month) |>
+    group_by(ID) |>
+    summarise(across(.cols = c(proxy_cycle),
+                     ~ reg_function1(dependent = premium_SIZ_SIZ, independent = proxy_cycle),
+                     .names = "Proxy_Cycle_{.col}")) |> 
+    unnest(cols = !ID, names_sep = "_")  |>
+    arrange(ID) |>
+    rename(Coef_SIZ = Proxy_Cycle_proxy_cycle_estimate, 
+           t_SIZ = Proxy_Cycle_proxy_cycle_statistic, 
+           se_SIZ = Proxy_Cycle_proxy_cycle_std.error) |>
+    ungroup()
+  
+  # Regressions for CIZ 
+  data2 <- data |>
+    arrange(ID, month) |>
+    group_by(ID) |>
+    summarise(across(.cols = c(proxy_cycle),
+                     ~ reg_function1(dependent = premium_CIZ_CIZ, independent = proxy_cycle),
+                     .names = "Proxy_Cycle_{.col}")) |> 
+    unnest(cols = !ID, names_sep = "_")  |>
+    arrange(ID) |>
+    rename(Coef_CIZ = Proxy_Cycle_proxy_cycle_estimate, 
+           t_CIZ = Proxy_Cycle_proxy_cycle_statistic, 
+           se_CIZ = Proxy_Cycle_proxy_cycle_std.error) |>
+    ungroup()
+  
+  data <- data1 |>
+    left_join(data2, by = c("ID"))
+  
+  rm(data1, data2)
+    
+  }
+  
+  if(c_growth_proxy) {
+    
+    data <- data |>
+      left_join(consumption_monthly |> select(month, c_growth_lag), by = c("month"))|>
+      rename(proxy_cycle = c_growth_lag)
+    
+    # Regressions for SIZ
+    data3 <- data |>
+      arrange(ID, month) |>
+      group_by(ID) |>
+      mutate(mean_premium_SIZ_SIZ = mean(premium_SIZ_SIZ), 
+             sd_premium_SIZ_SIZ = sd(premium_SIZ_SIZ), 
+             premium_SIZ_SIZ = (premium_SIZ_SIZ - mean_premium_SIZ_SIZ) / sd_premium_SIZ_SIZ) |>
+      select(-mean_premium_SIZ_SIZ, -sd_premium_SIZ_SIZ) |>
+      summarise(across(.cols = c(proxy_cycle),
+                       ~ reg_function1(dependent = premium_SIZ_SIZ, independent = proxy_cycle),
+                       .names = "Proxy_Cycle_{.col}")) |> 
+      unnest(cols = !ID, names_sep = "_")  |>
+      arrange(ID) |>
+      rename(Coef_SIZ = Proxy_Cycle_proxy_cycle_estimate, 
+             t_SIZ = Proxy_Cycle_proxy_cycle_statistic, 
+             se_SIZ = Proxy_Cycle_proxy_cycle_std.error) |>
+      ungroup()
+    
+    # Regressions for CIZ 
+    data4 <- data |>
+      arrange(ID, month) |>
+      group_by(ID) |>
+      mutate(mean_premium_CIZ_CIZ = mean(premium_CIZ_CIZ), 
+             sd_premium_CIZ_CIZ = sd(premium_CIZ_CIZ), 
+             premium_CIZ_CIZ = (premium_CIZ_CIZ - mean_premium_CIZ_CIZ) / sd_premium_CIZ_CIZ) |>
+      select(-mean_premium_CIZ_CIZ, -sd_premium_CIZ_CIZ) |>
+      summarise(across(.cols = c(proxy_cycle),
+                       ~ reg_function1(dependent = premium_CIZ_CIZ, independent = proxy_cycle),
+                       .names = "Proxy_Cycle_{.col}")) |> 
+      unnest(cols = !ID, names_sep = "_")  |>
+      arrange(ID) |>
+      rename(Coef_CIZ = Proxy_Cycle_proxy_cycle_estimate, 
+             t_CIZ = Proxy_Cycle_proxy_cycle_statistic, 
+             se_CIZ = Proxy_Cycle_proxy_cycle_std.error) |>
+      ungroup()
+    
+    data <- data3 |>
+      left_join(data4, by = c("ID"))
+    
+    rm(data3, data4)
+  }
+  
+   
+ # Analyze differences between regression coefficients (deltas)
+  data <- data |>
+    mutate(abs_diff_coef = abs(Coef_SIZ - Coef_CIZ), 
+           mean_coef_SIZ = mean(Coef_SIZ), 
+           mean_coef_CIZ = mean(Coef_CIZ), 
+           z_stat = (Coef_SIZ - Coef_CIZ) / sqrt(se_SIZ^2 + se_CIZ^2), 
+           mean_abs_diff_coef = mean(abs_diff_coef, na.rm = TRUE), 
+           ind_diff_10_level = ifelse(abs(z_stat) >= 1.65, 1, 0), 
+           ind_diff_5_level = ifelse(abs(z_stat) >= 1.96, 1, 0), 
+           ind_diff_1_level = ifelse(abs(z_stat) >= 2.58, 1, 0),
+           share_z_flip_10_level = (sum(ind_diff_10_level) / n()) * 100, 
+           share_z_flip_5_level = (sum(ind_diff_5_level) / n()) * 100, 
+           share_z_flip_1_level = (sum(ind_diff_1_level) / n()) * 100, 
+           ind_nber_siz_sig_10 = ifelse(abs(t_SIZ) >= 1.65, 1, 0), 
+           ind_nber_siz_sig_5 = ifelse(abs(t_SIZ) >= 1.96, 1, 0), 
+           ind_nber_siz_sig_1 = ifelse(abs(t_SIZ) >= 2.58, 1, 0), 
+           ind_nber_ciz_sig_10 = ifelse(abs(t_CIZ) >= 1.65, 1, 0), 
+           ind_nber_ciz_sig_5 = ifelse(abs(t_CIZ) >= 1.96, 1, 0), 
+           ind_nber_ciz_sig_1 = ifelse(abs(t_CIZ) >= 2.58, 1, 0), 
+           ind_coef_flip_10_level = ifelse(ind_nber_siz_sig_10 == 1 & ind_nber_ciz_sig_10 == 0, 1, 0), 
+           ind_coef_flip_10_level = ifelse(ind_nber_siz_sig_10 == 0 & ind_nber_ciz_sig_10 == 1, 1, ind_coef_flip_10_level), 
+           ind_coef_flip_5_level = ifelse(ind_nber_siz_sig_5 == 1 & ind_nber_ciz_sig_5 == 0, 1, 0), 
+           ind_coef_flip_5_level = ifelse(ind_nber_siz_sig_5 == 0 & ind_nber_ciz_sig_5 == 1, 1, ind_coef_flip_5_level), 
+           ind_coef_flip_1_level = ifelse(ind_nber_siz_sig_1 == 1 & ind_nber_ciz_sig_1 == 0, 1, 0), 
+           ind_coef_flip_1_level = ifelse(ind_nber_siz_sig_1 == 0 & ind_nber_ciz_sig_1 == 1, 1, ind_coef_flip_1_level), 
+           sum_coef_flip_10_level = sum(ind_coef_flip_10_level), 
+           sum_coef_flip_5_level = sum(ind_coef_flip_5_level), 
+           sum_coef_flip_1_level = sum(ind_coef_flip_1_level), 
+           share_coef_flip_10_level = (sum_coef_flip_10_level / n()) * 100, 
+           share_coef_flip_5_level = (sum_coef_flip_5_level / n()) * 100, 
+           share_coef_flip_1_level = (sum_coef_flip_1_level / n()) * 100, 
+           share_sig_10_siz = (sum(ind_nber_siz_sig_10) / n()) * 100, 
+           share_sig_10_ciz = (sum(ind_nber_ciz_sig_10) / n()) * 100, 
+           share_sig_5_siz = (sum(ind_nber_siz_sig_5) / n()) * 100, 
+           share_sig_5_ciz = (sum(ind_nber_ciz_sig_5) / n()) * 100, 
+           share_sig_1_siz = (sum(ind_nber_siz_sig_1) / n()) * 100, 
+           share_sig_1_ciz = (sum(ind_nber_ciz_sig_1) / n()) * 100, 
+           ratio_coef_flip_10_level = share_coef_flip_10_level / ((share_sig_10_siz + share_sig_10_ciz) / 2) *100, 
+           ratio_coef_flip_5_level = share_coef_flip_5_level / ((share_sig_5_siz + share_sig_5_ciz) / 2) * 100, 
+           ratio_coef_flip_1_level = share_coef_flip_1_level / ((share_sig_1_siz + share_sig_1_ciz) / 2) * 100
+    ) |>
+    select(-abs_diff_coef, -z_stat, -ind_diff_10_level, -ind_diff_5_level, -ind_diff_1_level, -ind_nber_siz_sig_10, -ind_nber_siz_sig_5, -ind_nber_siz_sig_1, -ind_nber_ciz_sig_10, -ind_nber_ciz_sig_5, -ind_nber_ciz_sig_1, -ind_coef_flip_10_level, -ind_coef_flip_5_level, -ind_coef_flip_1_level, -sum_coef_flip_10_level, -sum_coef_flip_5_level, -sum_coef_flip_1_level )
+ 
+  return(data)
+}
+
+
+i = 1 
+
+# Inspection of cyclicality across all specifications --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  # Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    #subset(drop_stock_age_at == 0) |>
+    pull(ID)
+
+  # Collect the CIZ time-series info 
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_CIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Collect the SIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  # Merge the time-series info 
+  timeseries_merged <- timeseries_CIZ_CIZ |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(premium_CIZ_CIZ = premium_CIZ_CIZ * 100,
+           premium_SIZ_SIZ = premium_SIZ_SIZ * 100)
+  
+  # Clear data 
+  rm(timeseries_CIZ_CIZ, timeseries_SIZ_SIZ)
+
+  # Output for NBER regressions 
+  cyclicality_nber_sv <- return_cyclicality(data = timeseries_merged, NBER_proxy = TRUE, dp_proxy = FALSE, c_growth_proxy = FALSE, vs_proxy = FALSE ) |>
+    mutate(sv = sorting_variable) |>
+    select(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level, share_ret_sig_10_siz, share_ret_sig_10_ciz, share_ret_sig_5_siz, share_ret_sig_5_ciz, share_ret_sig_1_siz, share_ret_sig_1_ciz, mean_abs_diff_ret, share_ret_flip_10_level, share_ret_flip_5_level, share_ret_flip_1_level, ratio_ret_flip_10_level, ratio_ret_flip_5_level, ratio_ret_flip_1_level) |>
+    relocate(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level, share_ret_sig_10_siz, share_ret_sig_10_ciz, share_ret_sig_5_siz, share_ret_sig_5_ciz, share_ret_sig_1_siz, share_ret_sig_1_ciz, mean_abs_diff_ret, share_ret_flip_10_level, share_ret_flip_5_level, share_ret_flip_1_level, ratio_ret_flip_10_level, ratio_ret_flip_5_level, ratio_ret_flip_1_level) |>
+    slice(1)
+  
+  # Output for consumption growth predictions
+  cyclicality_cgrowth_sv <- return_cyclicality(data = timeseries_merged, NBER_proxy = FALSE, dp_proxy = FALSE, c_growth_proxy = TRUE, vs_proxy = FALSE ) |>
+    mutate(sv = sorting_variable) |>
+    select(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    relocate(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    slice(1)
+  
+  # Append files for all sorting variables 
+  
+  if(i==1) {
+    
+  cyclicality_nber_all <- cyclicality_nber_sv 
+  cyclicality_cgrowth_all <- cyclicality_cgrowth_sv
+      
+  }
+  else {
+    
+    cyclicality_nber_all <- cyclicality_nber_all |>
+      rbind(cyclicality_nber_sv)
+    
+    cyclicality_cgrowth_all <- cyclicality_cgrowth_all |>
+      rbind(cyclicality_cgrowth_sv)
+    
+    }
+
+  # Increase counter 
+  i = i + 1
+}
+ 
+
+# Inspect the results 
+
+cyclicality_nber_all <- cyclicality_nber_all |> 
+  arrange(share_coef_flip_10_level)
+
+cyclicality_cgrowth_all <- cyclicality_cgrowth_all |>
+  arrange(share_coef_flip_10_level)
+
+# Store
+cyclicality_nber_all |> dbWriteTable(conn = data_crsp_changes, name = "cyclicality_nber_all", value = _, overwrite = TRUE)
+cyclicality_cgrowth_all |> dbWriteTable(conn = data_crsp_changes, name = "cyclicality_cgrowth_all", value = _, overwrite = TRUE)
+
+
+
+
+# Inspection of cyclicality for main specificaition(s) from the literature ---------------------------
+
+# Identify the frequency of data availability for each SV 
+IDs_to_use_main <- setup_grid |>
+  mutate(frequency = ifelse(sv == "sv_cdi" | sv == "sv_dbe" | sv == "sv_dcol" | sv == "sv_dfnl" | sv == "sv_ndf" | sv == "sv_nef" | sv == "sv_nxf" | sv == "sv_adm" 
+                            | sv == "sv_eprd" | sv == "sv_hr" | sv == "sv_kzi" | sv == "sv_lfe" | sv == "sv_ol" | sv == "sv_rdm" | sv == "sv_rer" | sv == "sv_tan" 
+                            | sv == "sv_ww" | sv == "sv_aci" | sv == "sv_ag" | sv == "sv_dnoa" | sv == "sv_dpia" | sv == "sv_dwc" | sv == "sv_ig" | sv == "sv_dinv" 
+                            | sv == "sv_noa" | sv == "sv_oa" | sv == "sv_pta" | sv == "sv_ato" | sv == "sv_bl" | sv == "sv_cbop" | sv == "sv_cto" | sv == "sv_gpa" 
+                            | sv == "sv_o" | sv == "sv_ope" | sv == "sv_tbi" | sv == "sv_z" | sv == "sv_am" | sv == "sv_bm" | sv == "sv_cfm" | sv == "sv_dm" 
+                            | sv == "sv_ebm" | sv == "sv_em" | sv == "sv_ndm" | sv == "sv_npy" | sv == "sv_ocm" | sv == "sv_sm" , "yearly", NA_real_), 
+         frequency = ifelse(sv == "sv_cfv" | sv == "sv_rs" | sv == "sv_sue" | sv == "sv_tes" | sv == "sv_roa" | sv == "sv_roe", "quarterly", frequency), 
+         frequency = ifelse(is.na(frequency), "monthly", frequency) )
+
+# Identify main specifications of interest 
+IDs_to_use_main <- IDs_to_use_main |> 
+  subset(drop_smallNYSE_at == 0.0) |>
+  subset(include_financials == FALSE) |>
+  subset(include_utilities == TRUE) |>
+  subset(drop_bookequity == TRUE) |>
+  subset(drop_earnings == FALSE) |>
+  subset(drop_price_at == 0) |>
+  subset(drop_stock_age_at == 2) |>
+  subset(formation_time == "monthly") |>
+  subset(n_portfolios_main == 10) |>
+  subset(sorting_method == "single") |>
+  subset(exchanges == "NYSE") |>
+  subset(value_weighted == TRUE) |>
+  subset((sv_lag == "FF" & frequency == "yearly") | (sv_lag == "1m" & frequency == "monthly") | (sv_lag == "3m" & frequency == "quarterly"))
+           
+i = 1 
+
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  # Check IDs that conform
+  IDs_to_use_main_main <- IDs_to_use_main |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+  
+  # Collect the CIZ time-series info 
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_CIZ = premium) |> 
+    filter(ID %in% IDs_to_use_main_main) |> 
+    collect()
+  
+  # Collect the SIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use_main_main) |> 
+    collect()
+  
+  # Merge the time-series info 
+  timeseries_merged <- timeseries_CIZ_CIZ |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(premium_CIZ_CIZ = premium_CIZ_CIZ * 100,
+           premium_SIZ_SIZ = premium_SIZ_SIZ * 100)
+  
+  # Clear data 
+  rm(timeseries_CIZ_CIZ, timeseries_SIZ_SIZ)
+
+  # Output for NBER regressions 
+  cyclicality_nber_sv <- return_cyclicality(data = timeseries_merged, NBER_proxy = TRUE, dp_proxy = FALSE, c_growth_proxy = FALSE, vs_proxy = FALSE ) |>
+    mutate(sv = sorting_variable) |>
+    select(sv, mean_coef_SIZ, mean_coef_CIZ, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, t_SIZ, t_CIZ, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    relocate(sv, mean_coef_SIZ, mean_coef_CIZ, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, t_SIZ, t_CIZ, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    slice(1)
+  
+  # Output for consumption growth predictions
+  cyclicality_cgrowth_sv <- return_cyclicality(data = timeseries_merged, NBER_proxy = FALSE, dp_proxy = FALSE, c_growth_proxy = TRUE, vs_proxy = FALSE ) |>
+    mutate(sv = sorting_variable) |>
+    select(sv, mean_coef_SIZ, mean_coef_CIZ, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, t_SIZ, t_CIZ, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    relocate(sv, mean_coef_SIZ, mean_coef_CIZ, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, mean_abs_diff_coef, share_coef_flip_10_level, share_coef_flip_5_level, share_coef_flip_1_level, t_SIZ, t_CIZ, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+    slice(1)
+  
+  # Append files for all sorting variables 
+  
+  if(i==1) {
+    
+    cyclicality_nber_spec <- cyclicality_nber_sv 
+    cyclicality_cgrowth_spec <- cyclicality_cgrowth_sv
+        
+  }
+  else {
+    
+    cyclicality_nber_spec <- cyclicality_nber_spec |>
+      rbind(cyclicality_nber_sv)
+    
+    cyclicality_cgrowth_spec <- cyclicality_cgrowth_spec |>
+      rbind(cyclicality_cgrowth_sv)
+    
+    }
+  
+  # Increase counter 
+  i = i + 1
+}
+
+
+# Store
+cyclicality_nber_spec |> dbWriteTable(conn = data_crsp_changes_for_pw, name = "cyclicality_nber_spec", value = _, overwrite = TRUE)
+cyclicality_cgrowth_spec |> dbWriteTable(conn = data_crsp_changes_for_pw, name = "cyclicality_cgrowth_spec", value = _, overwrite = TRUE)
+
+
+#-------------------------------------------------------------------------------
+# Table for the cyclicality across all paths 
+#-------------------------------------------------------------------------------
+
+# Load data --------------------------------------------------------------------
+
+cyclicality_nber_all <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_nber_all")
+cyclicality_cgrowth_all <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_cgrowth_all")
+
+# CRSP and Ret SVs
+crsp_sv <- dbReadTable(data_crsp_changes_for_pw, "construction_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_ret_sv <- dbReadTable(data_crsp_changes_for_pw, "crsp_ret_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_sv <- crsp_sv[-which(crsp_sv %in% crsp_ret_sv)]
+
+# Groups 
+sv_groups <- dbReadTable(data_crsp_changes_for_pw, "sv_groups")
+
+# Function for printing---------------------------------------------------------
+
+print_tex_table <- function(data, file = NA) {
+  
+  # Layout horizontal lines
+  additional_layout <- list() 
+  additional_layout$pos <- as.list(data |> nrow() - 1)
+  additional_layout$command <- as.vector(rep("\\midrule ", length(additional_layout$pos)), mode = "character")
+  
+  # Actual printing
+  if(is.na(file)) {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          booktabs = TRUE,
+          #add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function=function(x){x})
+  } else {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          file = paste0(file, ".tex"),
+          booktabs = TRUE,
+          #add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function=function(x){x})
+  }
+}
+
+# Wrap numbers
+wrap_numbers <- function(data, number) {
+  gsub(number, paste0("\\\\multicolumn{1}{c}{", format(round(number, digits = 3), big.mark = ","), "}"), x = data)
+}
+
+# Wrap columnnames
+wrap_columnnames <- function(text) {
+  for(i in 1:length(text)) { next
+    if(text[[i]] %in% c("")) {
+      next
+    } else if(text[[i]] == "NSE_109") {
+      text[[i]] <- "\\multicolumn{1}{l}{$\\text{NSE}_\\text{w}$}" # to get subscripts, etc.
+    } else {
+      text[[i]] <- paste0("\\multicolumn{1}{c}{", text[[i]], "}") 
+    }
+  }
+  
+  return(text)
+}
+
+# Construct the table for the NBER Rezessionen
+part_nber <- cyclicality_nber_all |>
+  select(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, share_coef_flip_10_level, share_coef_flip_5_level,share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+  left_join(sv_groups, by = c("sv")) |>
+  mutate(share_sig_10_nber = (share_sig_10_siz + share_sig_10_ciz) / 2, 
+         share_sig_5_nber = (share_sig_5_siz + share_sig_5_ciz) / 2, 
+         share_sig_1_nber = (share_sig_1_siz + share_sig_1_ciz) / 2) |> 
+  rename(share_flip_10_nber = share_coef_flip_10_level, 
+         share_flip_5_nber = share_coef_flip_5_level, 
+         share_flip_1_nber = share_coef_flip_1_level, 
+         ratio_flip_10_nber = ratio_coef_flip_10_level, 
+         ratio_flip_5_nber = ratio_coef_flip_5_level, 
+         ratio_flip_1_nber = ratio_coef_flip_1_level, 
+         Group = group) |>
+  select(-share_sig_10_siz, -share_sig_10_ciz, -share_sig_5_siz, -share_sig_5_ciz, -share_sig_1_siz, -share_sig_1_ciz) |>
+  subset(share_sig_10_nber >= 25) |>
+  relocate(sv, Group, share_flip_10_nber, share_sig_10_nber, ratio_flip_10_nber, share_flip_5_nber, share_sig_5_nber, ratio_flip_5_nber, share_flip_1_nber, share_sig_1_nber, ratio_flip_1_nber)|>
+  arrange(desc(share_flip_10_nber)) 
+
+part_nber <- part_nber |>
+  mutate(SV = str_to_upper(substr(sv, 4, nchar(sv))), 
+         SV = if_else(SV %in% crsp_ret_sv, paste0("\\rowcolor[rgb]{.651, .651, .651} ", SV, "$^\\text{C,R}$"), SV),
+         SV = if_else(SV %in% crsp_sv, paste0("\\rowcolor[rgb]{.851, .851, .851} ", SV, "$^\\text{C}$"), SV)) |>
+  select(-sv) |>
+  relocate(SV, Group, share_flip_10_nber, share_sig_10_nber, ratio_flip_10_nber, share_flip_5_nber, share_sig_5_nber, ratio_flip_5_nber, share_flip_1_nber, share_sig_1_nber, ratio_flip_1_nber)
+
+# Construct the table for Consumption growth
+part_cg <- cyclicality_cgrowth_all |>
+  select(sv, share_sig_10_siz, share_sig_10_ciz, share_sig_5_siz, share_sig_5_ciz, share_sig_1_siz, share_sig_1_ciz, share_coef_flip_10_level, share_coef_flip_5_level,share_coef_flip_1_level, ratio_coef_flip_10_level, ratio_coef_flip_5_level, ratio_coef_flip_1_level) |>
+  left_join(sv_groups, by = c("sv")) |>
+  mutate(share_sig_10_cg = (share_sig_10_siz + share_sig_10_ciz) / 2, 
+         share_sig_5_cg = (share_sig_5_siz + share_sig_5_ciz) / 2, 
+         share_sig_1_cg = (share_sig_1_siz + share_sig_1_ciz) / 2) |> 
+  rename(share_flip_10_cg = share_coef_flip_10_level, 
+         share_flip_5_cg = share_coef_flip_5_level, 
+         share_flip_1_cg = share_coef_flip_1_level, 
+         ratio_flip_10_cg = ratio_coef_flip_10_level, 
+         ratio_flip_5_cg = ratio_coef_flip_5_level, 
+         ratio_flip_1_cg = ratio_coef_flip_1_level, 
+         Group = group) |>
+  select(-share_sig_10_siz, -share_sig_10_ciz, -share_sig_5_siz, -share_sig_5_ciz, -share_sig_1_siz, -share_sig_1_ciz) |>
+  subset(share_sig_10_cg >= 25) |>
+  relocate(sv, Group, share_flip_10_cg, share_sig_10_cg, ratio_flip_10_cg, share_flip_5_cg, share_sig_5_cg, ratio_flip_5_cg, share_flip_1_cg, share_sig_1_cg, ratio_flip_1_cg)|>
+  arrange(desc(share_flip_10_cg)) 
+
+part_cg <- part_cg |>
+  mutate(SV = str_to_upper(substr(sv, 4, nchar(sv))), 
+         SV = if_else(SV %in% crsp_ret_sv, paste0("\\rowcolor[rgb]{.651, .651, .651} ", SV, "$^\\text{C,R}$"), SV),
+         SV = if_else(SV %in% crsp_sv, paste0("\\rowcolor[rgb]{.851, .851, .851} ", SV, "$^\\text{C}$"), SV)) |>
+  select(-sv) |>
+  relocate(SV, Group, share_flip_10_cg, share_sig_10_cg, ratio_flip_10_cg, share_flip_5_cg, share_sig_5_cg, ratio_flip_5_cg, share_flip_1_cg, share_sig_1_cg, ratio_flip_1_cg)
+
+
+# Print the tables --------------------------------------------------
+
+# Print table for NBER recessions
+part_nber  |> 
+  rename(Change = share_flip_10_nber) |> 
+  rename(Sig. = share_sig_10_nber) |> 
+  rename(Ratio = ratio_flip_10_nber) |> 
+  rename("Change " = share_flip_5_nber) |> 
+  rename("Sig. " = share_sig_5_nber) |> 
+  rename("Ratio " = ratio_flip_5_nber) |> 
+  rename("Change  " = share_flip_1_nber) |> 
+  rename("Sig.  " = share_sig_1_nber) |> 
+  rename("Ratio  " = ratio_flip_1_nber) |> 
+  mutate("~~~" = NA) |> 
+  mutate("~~~ " = NA) |>
+  relocate("~~~", .after = Ratio) |> 
+  relocate("~~~ ", .after = "Ratio ") |> 
+  arrange(desc(Change)) |> 
+  print_tex_table(file = "00_tables/NBER_Significance")
+
+# Print table for consumption growth 
+part_cg  |> 
+  rename(Change = share_flip_10_cg) |> 
+  rename(Sig. = share_sig_10_cg) |> 
+  rename(Ratio = ratio_flip_10_cg) |> 
+  rename("Change " = share_flip_5_cg) |> 
+  rename("Sig. " = share_sig_5_cg) |> 
+  rename("Ratio " = ratio_flip_5_cg) |> 
+  rename("Change  " = share_flip_1_cg) |> 
+  rename("Sig.  " = share_sig_1_cg) |> 
+  rename("Ratio  " = ratio_flip_1_cg) |> 
+  mutate("~~~" = NA) |> 
+  mutate("~~~ " = NA) |>
+  relocate("~~~", .after = Ratio) |> 
+  relocate("~~~ ", .after = "Ratio ") |> 
+  arrange(desc(Change)) |> 
+  print_tex_table(file = "00_tables/CG_Significance")
+
+
+
+#-------------------------------------------------------------------------------
+# Table for the cyclicality of a specific path 
+#-------------------------------------------------------------------------------
+
+# Load data --------------------------------------------------------------------
+
+cyclicality_nber_spec <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_nber_spec")
+cyclicality_cgrowth_spec <- dbReadTable(data_crsp_changes_for_pw, "cyclicality_cgrowth_spec")
+
+# CRSP and Ret SVs
+crsp_sv <- dbReadTable(data_crsp_changes_for_pw, "construction_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_ret_sv <- dbReadTable(data_crsp_changes_for_pw, "crsp_ret_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_sv <- crsp_sv[-which(crsp_sv %in% crsp_ret_sv)]
+
+# Groups 
+sv_groups <- dbReadTable(data_crsp_changes_for_pw, "sv_groups")
+
+# Construct the table for the NBER Rezessionen
+part_nber_spec <- cyclicality_nber_spec |>
+  select(sv, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ) |>
+  mutate(diff = abs(t_SIZ - t_CIZ)) |>
+  left_join(sv_groups, by = c("sv")) |>
+  subset(t_SIZ >= 1.65 | t_CIZ >= 1.65) |>
+  relocate(sv, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ) |>
+  arrange(desc(diff)) |>
+  select(-diff)
+
+part_nber_spec <- part_nber_spec |>
+  mutate(SV = str_to_upper(substr(sv, 4, nchar(sv))), 
+         SV = if_else(SV %in% crsp_ret_sv, paste0("\\rowcolor[rgb]{.651, .651, .651} ", SV, "$^\\text{C,R}$"), SV),
+         SV = if_else(SV %in% crsp_sv, paste0("\\rowcolor[rgb]{.851, .851, .851} ", SV, "$^\\text{C}$"), SV)) |>
+  select(-sv) |>
+  relocate(SV, group, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ)
+
+# Construct the table for Consumption growth
+part_cgrowth_spec <- cyclicality_cgrowth_spec |>
+  select(sv, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ) |>
+  mutate(diff = abs(t_SIZ - t_CIZ)) |>
+  left_join(sv_groups, by = c("sv")) |>
+  subset(t_SIZ >= 1.65 | t_CIZ >= 1.65) |>
+  relocate(sv, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ) |>
+  arrange(desc(diff)) |>
+  select(-diff)
+
+part_cgrowth_spec <- part_cgrowth_spec |>
+  mutate(SV = str_to_upper(substr(sv, 4, nchar(sv))), 
+         SV = if_else(SV %in% crsp_ret_sv, paste0("\\rowcolor[rgb]{.651, .651, .651} ", SV, "$^\\text{C,R}$"), SV),
+         SV = if_else(SV %in% crsp_sv, paste0("\\rowcolor[rgb]{.851, .851, .851} ", SV, "$^\\text{C}$"), SV)) |>
+  select(-sv) |>
+  relocate(SV, group, mean_coef_SIZ, mean_coef_CIZ, t_SIZ, t_CIZ)
+
+
+# Print the tables --------------------------------------------------
+
+# Print table for NBER recessions
+part_nber_spec  |> 
+  rename(Group = group) |> 
+  rename("Coef. SIZ" = mean_coef_SIZ) |>
+  rename("Coef. CIZ" = mean_coef_CIZ) |>
+  rename("T-stat SIZ " = t_SIZ) |> 
+  rename("T-stat CIZ " = t_CIZ) |> 
+  print_tex_table(file = "00_tables/NBER_Spec_Significance")
+
+# Print table for consumption growth 
+part_cgrowth_spec  |> 
+  rename(Group = group) |> 
+  rename("Coef. SIZ" = mean_coef_SIZ) |>
+  rename("Coef. CIZ" = mean_coef_CIZ) |>
+  rename("T-stat SIZ " = t_SIZ) |> 
+  rename("T-stat CIZ " = t_CIZ) |> 
+  print_tex_table(file = "00_tables/CG_Spec_Significance")
+
+
+
+
+
+
+
+
+
