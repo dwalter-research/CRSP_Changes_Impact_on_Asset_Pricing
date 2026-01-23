@@ -1,0 +1,246 @@
+# Combine the results of the portfolio sorts
+
+
+# Packages and Options ----------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(dbplyr)
+library(RPostgres)
+library(arrow)
+
+
+# Databases ---------------------------------------------------------------
+# Comparison database for results
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+# Low correlation paths 
+least_correlated_paths_siz <- dbReadTable(data_crsp_changes, "least_correlated_paths_siz")
+
+# Grids
+setup_grid <- read_feather("Data/cluster_grid.feather")
+setup_grid_small <- read_feather("Data/cluster_grid_small.feather")
+
+# Grid with the least correlated paths 
+setup_grid_least_corr <- setup_grid |>
+  left_join(least_correlated_paths_siz |> select(ID) |> mutate(ind_least_corr = 1, ID = as.integer(ID)), by = c("ID")) |>
+  mutate(ind_least_corr = ifelse(is.na(ind_least_corr), 0, ind_least_corr)) |>
+  subset(ind_least_corr == 1) |>
+  select(-ind_least_corr)
+
+# Remove IDs --------------------------------------------------------------
+filter_variables <- c("sv_rmom", "sv_rev", "sv_csi", "sv_cfv", 
+                      "sv_eprd", "sv_beta", "sv_bfp")
+
+# Check IDs that conform
+IDs_to_use <- setup_grid |> 
+  filter(!(sorting_variable %in% filter_variables & drop_stock_age_at == 2)) |> 
+  pull(ID)
+
+IDs_to_use_least_corr  <- setup_grid_least_corr  |> 
+  filter(!(sorting_variable %in% filter_variables & drop_stock_age_at == 2)) |> 
+  pull(ID)
+
+
+
+# SIZ_SIZ vs CIZ_CIZ ------------------------------------------------------
+for(sorting_variable in unique(setup_grid$sorting_variable)) {
+  cat(sorting_variable, "\n")
+  
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_CIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  timeseries_merged <- timeseries_CIZ_CIZ |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_CIZ - premium_SIZ_SIZ) * 100, # as premium is in decimal
+           absolute_difference = abs(raw_difference)) |> 
+    select(-starts_with("premium_"))
+  
+  # Time series
+  mad_timeseries <- timeseries_merged |> 
+    group_by(month) |> 
+    summarize(sorting_variable = sorting_variable,
+              mean_diff = mean(raw_difference, na.rm = TRUE),
+              raw_difference_pvalue = t.test(raw_difference, na.rm = TRUE)$p.value,
+              abs_difference_pvalue = t.test(absolute_difference, na.rm = TRUE)$p.value,
+              .groups = "drop")
+  
+  ## Save
+  mad_timeseries |>   
+    dbWriteTable(
+      conn = data_crsp_changes,
+      name = "diff_significance",
+      value = _,
+      overwrite = ifelse(sorting_variable == unique(setup_grid$sorting_variable)[1], TRUE, FALSE),
+      append = ifelse(sorting_variable != unique(setup_grid$sorting_variable)[1], TRUE, FALSE)
+    )
+  
+  rm(timeseries_merged, timeseries_CIZ_CIZ, timeseries_SIZ_SIZ, 
+     mad_timeseries)
+}
+
+
+# CIZ_CIZ vs CIZ_payret ------------------------------------------------------
+for(sorting_variable in unique(setup_grid$sorting_variable)) {
+  cat(sorting_variable, "\n")
+  
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_CIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  timeseries_CIZ_payret <- open_dataset(paste0("Data/full_timeseries_CIZ_payret/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_payret = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect() |>
+    mutate(month = as.Date(month))
+  
+  timeseries_merged_modified <- timeseries_CIZ_CIZ |> 
+    left_join(timeseries_CIZ_payret,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_CIZ - premium_CIZ_payret) * 100, # as premium is in decimal
+           absolute_difference = abs(raw_difference)) |> 
+    select(-starts_with("premium_"))
+
+  # Time series
+  mad_timeseries_modified <- timeseries_merged_modified |> 
+    group_by(month) |> 
+    summarize(sorting_variable = sorting_variable,
+              mean_diff = mean(raw_difference, na.rm = TRUE),
+              raw_difference_pvalue = t.test(raw_difference, na.rm = TRUE)$p.value,
+              abs_difference_pvalue = t.test(absolute_difference, na.rm = TRUE)$p.value,
+              .groups = "drop")
+  
+  ## Save
+  mad_timeseries_modified |>   
+    dbWriteTable(
+      conn = data_crsp_changes,
+      name = "diff_significance_modified",
+      value = _,
+      overwrite = ifelse(sorting_variable == unique(setup_grid$sorting_variable)[1], TRUE, FALSE),
+      append = ifelse(sorting_variable != unique(setup_grid$sorting_variable)[1], TRUE, FALSE)
+    )
+  
+  rm(timeseries_merged_modified, timeseries_CIZ_CIZ, timeseries_CIZ_payret, 
+     mad_timeseries_modified)
+}
+
+# SIZ_SIZ vs CIZ_CIZ - only low correlation paths ------------------------------
+for(sorting_variable in unique(setup_grid_least_corr$sorting_variable)) {
+  cat(sorting_variable, "\n")
+  
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_CIZ = premium) |> 
+    filter(ID %in% IDs_to_use_least_corr) |> 
+    collect()
+  
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use_least_corr) |> 
+    collect()
+  
+  timeseries_merged <- timeseries_CIZ_CIZ |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_CIZ - premium_SIZ_SIZ) * 100, # as premium is in decimal
+           absolute_difference = abs(raw_difference)) |> 
+    select(-starts_with("premium_"))
+  
+  # Time series
+  mad_timeseries <- timeseries_merged |> 
+    group_by(month) |> 
+    mutate(number = 1, 
+           obs_month = sum(number)) |>
+    subset(obs_month > 1) |>
+    select(-number, -obs_month) |>
+    summarize(sorting_variable = sorting_variable,
+              mean_diff = mean(raw_difference, na.rm = TRUE),
+              raw_difference_pvalue = t.test(raw_difference, na.rm = TRUE)$p.value,
+              abs_difference_pvalue = t.test(absolute_difference, na.rm = TRUE)$p.value,
+              .groups = "drop")
+  
+  ## Save
+  mad_timeseries |>   
+    dbWriteTable(
+      conn = data_crsp_changes,
+      name = "diff_significance_least_corr",
+      value = _,
+      overwrite = ifelse(sorting_variable == unique(setup_grid_least_corr $sorting_variable)[1], TRUE, FALSE),
+      append = ifelse(sorting_variable != unique(setup_grid_least_corr $sorting_variable)[1], TRUE, FALSE)
+    )
+  
+  rm(timeseries_merged, timeseries_CIZ_CIZ, timeseries_SIZ_SIZ, 
+     mad_timeseries)
+}
+
+
+# SIZ_SIZ vs CIZ_CIZ (only reinvestment return differences) ------------------------------------------------------
+for(sorting_variable in unique(setup_grid$sorting_variable)) {
+  cat(sorting_variable, "\n")
+  
+  timeseries_CIZ_new_m <- open_dataset(paste0("Data/full_timeseries_CIZ_new_m/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_CIZ_new_m = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    select(ID, month, premium_SIZ_SIZ = premium) |> 
+    filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  timeseries_merged <- timeseries_CIZ_new_m |> 
+    full_join(timeseries_SIZ_SIZ,
+              join_by(ID == ID,
+                      month == month)) |> 
+    mutate(raw_difference = (premium_CIZ_new_m - premium_SIZ_SIZ) * 100, # as premium is in decimal
+           absolute_difference = abs(raw_difference)) |> 
+    select(-starts_with("premium_"))
+  
+  # Time series
+  mad_timeseries <- timeseries_merged |> 
+    group_by(month) |> 
+    summarize(sorting_variable = sorting_variable,
+              mean_diff = mean(raw_difference, na.rm = TRUE),
+              raw_difference_pvalue = t.test(raw_difference, na.rm = TRUE)$p.value,
+              abs_difference_pvalue = t.test(absolute_difference, na.rm = TRUE)$p.value,
+              .groups = "drop")
+  
+  ## Save
+  mad_timeseries |>   
+    dbWriteTable(
+      conn = data_crsp_changes,
+      name = "diff_significance_new_m",
+      value = _,
+      overwrite = ifelse(sorting_variable == unique(setup_grid$sorting_variable)[1], TRUE, FALSE),
+      append = ifelse(sorting_variable != unique(setup_grid$sorting_variable)[1], TRUE, FALSE)
+    )
+  
+  rm(timeseries_merged, timeseries_CIZ_new_m, timeseries_SIZ_SIZ, 
+     mad_timeseries)
+}
+
+
+
+# Save and disconnect -----------------------------------------------------
+# Disconnect
+dbDisconnect(data_crsp_changes)
