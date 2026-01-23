@@ -1,0 +1,200 @@
+# Packages --------------------------------------------------------------
+library(tidyverse)
+library(RSQLite)
+library(xtable)
+library(moments)
+
+
+# Data --------------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                               "Data/data_crsp_changes.sqlite", 
+                               extended_types = TRUE)
+
+# Comparison data 
+sort_comparison <- dbReadTable(data_crsp_changes, "sort_comparison")
+
+# Significance data
+diff_significance <- dbReadTable(data_crsp_changes, "diff_significance")
+
+# Significance data from bootstraps 
+boot_results_m <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_monthly")
+boot_results_q <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_quarterly")
+boot_results_y <- dbReadTable(data_crsp_changes, "share_sig_bootstrap_yearly")
+
+boot_results <- boot_results_m |>
+  rbind(boot_results_q, boot_results_y) |>
+  mutate(SV = str_to_upper(substr(x = SV, 4, nchar(x = SV)))) |>
+  select(SV, month, ind_sig_diff_1) 
+
+# MAD data
+mad_crosssection <- dbReadTable(data_crsp_changes, "mad_full_crosssection")
+
+# CRSP and Ret SVs
+crsp_sv <- dbReadTable(data_crsp_changes, "construction_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_ret_sv <- dbReadTable(data_crsp_changes, "crsp_ret_sv") |> 
+  mutate(value = str_to_upper(substr(x = value, 4, nchar(x = value)))) |> 
+  unlist()
+
+crsp_sv <- crsp_sv[-which(crsp_sv %in% crsp_ret_sv)]
+
+
+# Plotting function -----------------------------------------------------
+# Wrap columnnames
+wrap_columnnames <- function(text) {
+  for(i in 1:length(text)) {
+    if(text[[i]] %in% c("SV", " ")) {
+      next
+    } else if(text[[i]] == "SIZ_mean") {
+      text[[i]] <- "\\multicolumn{1}{r}{$\\text{Mean}_\\text{SIZ}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "CIZ_mean") {
+      text[[i]] <- "\\multicolumn{1}{r}{$\\text{Mean}_\\text{CIZ}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "n_1bp") {
+      text[[i]] <- "\\multicolumn{1}{r}{$\\text{N}_\\text{1 bp}$}" # to get subscripts, etc.
+    } else if(text[[i]] == "n_10bp") {
+      text[[i]] <- "\\multicolumn{1}{r}{$\\text{N}_\\text{10 bp}$}" # to get subscripts, etc.
+    } else {
+      text[[i]] <- paste0("\\multicolumn{1}{r}{", text[[i]], "}") 
+    }
+  }
+  
+  return(text)
+}
+
+print_tex_table <- function(data, file = NA) {
+  # Layout horizontal lines
+  additional_layout <- list() 
+  additional_layout$pos <- as.list(data |> nrow() - 1)
+  additional_layout$command <- as.vector(rep("\\midrule ", length(additional_layout$pos)), mode = "character")
+  
+  if(nrow(data) == 1) additional_layout$command <- ""
+  
+  # Actual printing
+  if(is.na(file)) {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          booktabs = TRUE,
+          add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function = function(x){x})
+  } else {
+    print(xtable(data),
+          include.rownames = FALSE,
+          only.contents	= TRUE,
+          comment = FALSE,
+          timestamp = FALSE,
+          file = paste0(file, ".tex"),
+          booktabs = TRUE,
+          add.to.row = additional_layout,
+          sanitize.colnames.function = wrap_columnnames,
+          sanitize.text.function = function(x){x})
+  }
+}
+
+
+# Table 02 ----------------------------------------------------------------
+# Prepare premia
+premia_part <- sort_comparison |> 
+  group_by(SV) |> 
+  summarize(Group = unique(group),
+            SIZ_mean = mean(mean_SIZ_SIZ),
+            CIZ_mean = mean(mean_CIZ_CIZ),
+            .groups = "drop")
+
+# MAD part
+mad_part <- mad_crosssection |> 
+  mutate(SV = str_to_upper(substr(sorting_variable, 4, nchar(sorting_variable))),
+         SV = str_replace(SV, "_", "")) |> 
+  group_by(SV) |> 
+  summarize(MAD = mean(mad),
+            n_1bp = mean(mad_1bp),
+            n_10bp = mean(mad_10bp),
+            .groups = "drop")
+
+# Significance part
+sig_part <- diff_significance |> 
+  mutate(SV = str_to_upper(substr(sorting_variable, 4, nchar(sorting_variable))), 
+         positive_diff = ifelse(mean_diff > 0, 1, 0), 
+         negative_diff = ifelse(mean_diff < 0, 1, 0)) |> 
+  left_join(boot_results, by = c("SV", "month")) |>
+  group_by(SV) |> 
+  summarize(Pos. = sum(positive_diff),
+            Neg. = sum(negative_diff),
+            Sig. = sum(ind_sig_diff_1),
+            length = n(),
+            .groups = "drop") |> 
+  mutate(across(-c(SV, length), \(x) x/length * 100)) |> 
+  select(-length) |>
+  relocate(SV, Sig., Pos., Neg.)
+
+# Merge, ratio, and resort
+table_across_sv <- premia_part |> 
+  full_join(mad_part, join_by("SV")) |> 
+  full_join(sig_part, join_by("SV")) |> 
+  #mutate(Ratio = MAD / ((abs(SIZ_mean) + abs(CIZ_mean))/2)*100) |> 
+  select(SV, Group, n_1bp, n_10bp, MAD, Sig., Pos., Neg.)#Ratio, SIZ_mean, CIZ_mean)
+
+
+# Add indicators to variables
+table_across_sv <- table_across_sv |> 
+  mutate(SV = if_else(SV %in% crsp_ret_sv, paste0("\\rowcolor[rgb]{.651, .651, .651} ", SV, "$^\\text{C,R}$"), SV),
+         SV = if_else(SV %in% crsp_sv, paste0("\\rowcolor[rgb]{.851, .851, .851} ", SV, "$^\\text{C}$"), SV)) |> 
+  arrange(Group)
+
+# Loop through groups and create panels
+for(the_group in 1:length(unique(table_across_sv$Group))) {
+  # Subset full table
+  the_table <- table_across_sv |> 
+    filter(Group == unique(table_across_sv$Group)[the_group])
+  
+  # Compute mean
+  the_table_mean <- the_table |> 
+    summarize(Group = "",
+              SV = "Mean",
+              across(.cols = n_1bp:Neg., mean))# |> 
+  #mutate(Ratio = MAD / ((abs(SIZ_mean) + abs(CIZ_mean))/2)*100) |> 
+  #select(-ends_with("_mean"))
+  
+  ## No summary for single variable
+  if(nrow(the_table) == 1) {the_table_mean <- NULL}
+  
+  # Remove unneeded columns
+  the_table <- the_table |> 
+    select(-ends_with("_mean")) |> 
+    arrange(desc(n_10bp)) |> 
+    bind_rows(the_table_mean) |> 
+    select(-Group)
+  
+  # Print table
+  ## Table name
+  the_table_name <- paste0("00_tables/IA02", 
+                           letters[the_group], 
+                           "_MADs_acrosssvs_", 
+                           str_to_lower(unique(table_across_sv$Group)[the_group]))
+  
+  ## Final print
+  the_table |> print_tex_table(file = the_table_name)
+}
+
+
+# Overall panel's construction -------------------------------------
+table_overall <- table_across_sv |> 
+  select(-Group) |> 
+  summarize(SV = "Overall",
+            across(-SV, ~ mean(.x))) |> 
+  #mutate(Ratio = MAD / ((abs(SIZ_mean) + abs(CIZ_mean))/2)*100) |> 
+  select(-ends_with("_mean")) |> 
+  rename(" " = SV)
+
+# Print table
+table_overall |> print_tex_table(file = "00_tables/IA02i_MADs_acrosssvs_overall")
+
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
