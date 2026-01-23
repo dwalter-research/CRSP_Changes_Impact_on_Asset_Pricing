@@ -1,0 +1,800 @@
+
+# Packages and Options ----------------------------------------------------
+library(WGCNA)
+library(impute)
+library(GO.db)
+library(dbplyr)
+library(dplyr)
+library(tidyverse)
+library(RSQLite)
+library(RPostgres)
+library(tidyr)
+#library(lubridate)
+#library(broom)
+#library(xtable)
+#library(moments)
+#library(readxl)
+library(arrow)
+#library(lmtest)
+#library(sandwich)
+#library(matrixStats)
+library(corrselect)
+library(tictoc)
+
+# Options -----------------------------------------------------------------
+options(scipen = 999)
+options("install.lock"=FALSE)
+
+#install.packages(c("matrixStats", "Hmisc", "splines", "foreach", "doParallel", "fastcluster", "dynamicTreeCut", "survival", "BiocManager")) 
+#BiocManager::install(c("GO.db", "preprocessCore", "impute"));
+
+# Set our seed ------------------------------------------------------------
+set.seed(1)
+
+# Databases ---------------------------------------------------------------
+# SQLite database
+data_crsp_changes <- dbConnect(SQLite(), 
+                                      "Data/data_crsp_changes.sqlite", 
+                                      extended_types = TRUE)
+
+# Cutoff date
+sample_start <- as.Date("1968-01-01")
+sample_end <- as.Date("2023-12-31")
+
+# Grids
+setup_grid <- read_feather("Data/cluster_grid.feather") |>
+  rename(sv = sorting_variable)
+
+setup_grid_small <- read_feather("Data/cluster_grid_small.feather")
+
+# Identify Sorting variables over which we loop --------------------------------
+filter_variables <- c("sv_dbe", "sv_csi", "sv_dcol", "sv_dfnl", "sv_ndf", "sv_nef", "sv_nxf", "sv_adm", "sv_cfv", 
+                           "sv_eprd", "sv_hr", "sv_kzi", "sv_lfe", "sv_ol", "sv_rdm", "sv_rer", "sv_tan", "sv_ww", "sv_aci", 
+                           "sv_ag", "sv_dinv", "sv_dnoa", "sv_dpia", "sv_dwc", "sv_ig", "sv_noa", "sv_oa", "sv_pta", "sv_52w", 
+                           "sv_abr", "sv_mom", "sv_rmom", "sv_rs", "sv_sue", "sv_tes", "sv_ato", "sv_bl", "sv_cbop", "sv_cto", 
+                           "sv_gpa", "sv_o", "sv_ope", "sv_roa", "sv_roe", "sv_tbi", "sv_z", "sv_me", "sv_ami", "sv_beta", 
+                           "sv_bfp", "sv_dtv", "sv_iskew", "sv_ivol", "sv_mdr", "sv_srev", "sv_tur", "sv_am", "sv_bm", "sv_cfm", 
+                           "sv_dm", "sv_ebm", "sv_em", "sv_ndm", "sv_npy", "sv_ocm", "sv_rev", "sv_sm", "sv_cdi")
+
+#filter_variables <- c("sv_iskew", "sv_ivol", "sv_mdr", "sv_srev", "sv_tur", "sv_am", "sv_bm", "sv_cfm", "sv_dm", "sv_ebm", "sv_em", "sv_ndm", "sv_npy", "sv_ocm", "sv_rev", "sv_sm", "sv_cdi")
+
+#filter_variables <- c("sv_csi", "sv_dbe", "sv_bm", "sv_dtv")
+#filter_variables <- c("sv_dtv")
+
+# Start with the old SIZ tape ----------------------------------------------------
+
+tic()
+sv_counter = 1 
+
+# Determine the average correlation by sampling randomly across methodologcial paths --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  # Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+
+  # Collect the CIZ time-series info 
+  timeseries_SIZ_SIZ <- open_dataset(paste0("Data/full_timeseries_SIZ_SIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    dplyr::select(ID, month, premium_SIZ_SIZ = premium) |> 
+    dplyr::filter(ID %in% IDs_to_use) |> 
+    collect()
+
+  #List of all paths
+  list_paths <- timeseries_SIZ_SIZ |>
+    dplyr::select(ID) |>
+    group_by(ID) |>
+    mutate(number = 1, 
+          index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    dplyr::select(ID)
+  
+  total_paths <- nrow(list_paths)
+  
+  corr_data <- timeseries_SIZ_SIZ |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_SIZ_SIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # I Compute mean absolute correlation 
+   max_reps_average1 <- 10000
+   number_draws_average1 <- 100
+   
+   for(rep_average1 in 1:max_reps_average1) {
+     
+     mat_sample_average1 <- sample(corr_data,number_draws_average1,replace=TRUE)
+     
+     # Compute the correlation matrix and the average correlation 
+     mat_average1 <- data.matrix(mat_sample_average1, rownames.force = NA)
+     cor_matrix_average1 <- WGCNA::cor(mat_average1, use = "pairwise.complete.obs")
+     cor_matrix_lower_average1 <- cor_matrix_average1[lower.tri(cor_matrix_average1, diag = FALSE)]
+     corr_average1_step <- mean(abs(cor_matrix_lower_average1))
+     std_average1_step <- sd(abs(cor_matrix_lower_average1))
+  
+     if(rep_average1==1) {
+       corr_average1 <- corr_average1_step
+       std_average1 <- std_average1_step
+     }
+     else {
+       corr_average1 <- corr_average1 |>
+         rbind(corr_average1_step)
+       
+       std_average1 <- std_average1 |>
+         rbind(std_average1_step)
+     }
+     
+   }
+   
+   corr_average_all <- mean(corr_average1)
+   std_average_all <- mean(std_average1)
+   corr_average_cutoff1 <- corr_average_all - (0.841 * std_average_all)
+   
+   # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation -> correlation anyway can not become negative here
+   if(corr_average_cutoff1 <= 0) {
+     corr_average_cutoff1 <- 0.1
+   }
+   else {
+     corr_average_cutoff1 <- corr_average_cutoff1
+   }
+
+  #-----------------------------------------------------------------------------
+  # II Select only paths with low absolute correlations -> first filter to reduce the number of paths  
+  # Repeat this step for 10,000 times to estimate an average correlation 
+  
+  max_reps_select1 <- 10000
+  number_draws_select1 <- 100
+  print(max_reps_select1)
+  
+  for(rep_select1  in 1:max_reps_select1 ) {
+    
+  #print(rep_select1)
+    
+  mat_sample_select1 <- sample(corr_data,number_draws_select1,replace=TRUE)
+  
+  # Compute the correlation matrix and the average correlation 
+  mat_select1 <- data.matrix(mat_sample_select1, rownames.force = NA)
+
+  cor_matrix_select1 <- WGCNA::cor(mat_select1, use = "pairwise.complete.obs")
+  abs_cor_matrix_select1 <- abs(cor_matrix_select1)
+  low_corr_subsets1 <- MatSelect(abs_cor_matrix_select1, threshold = corr_average_cutoff1)
+  low_corr_results1 <- as.data.frame(low_corr_subsets1) |>
+    mutate(number = 1, 
+           index = cumsum (number)) |>
+    subset(index == 1) |>
+    dplyr::select(-number, -index) |>
+    tibble::rownames_to_column() |>  
+    pivot_longer(-rowname) |>
+    dplyr::select(-name, -rowname) |>
+    rename(ID = value) |>
+    mutate(ID = str_sub(ID, 4, -1))
+  
+  if(rep_select1==1) {
+    low_corr_Ids1 <- low_corr_results1
+  }
+  else {
+    low_corr_Ids1 <- low_corr_Ids1 |>
+      rbind(low_corr_results1)
+  }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids1 <- low_corr_Ids1 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(ind_selected =1)
+
+  # Next selection of data 
+  corr_data_after_selection <- timeseries_SIZ_SIZ |>
+    left_join(low_corr_Ids1, by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_SIZ_SIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # III Compute mean absolute correlation of the narrowed down paths 
+  max_reps_average2 <- 10000
+  number_draws_average2 <- 100
+  
+  for(rep_average2 in 1:max_reps_average2) {
+    
+    mat_sample_average2 <- sample(corr_data_after_selection,number_draws_average2,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_average2 <- data.matrix(mat_sample_average2, rownames.force = NA)
+    cor_matrix_average2 <- WGCNA::cor(mat_average2, use = "pairwise.complete.obs")
+    cor_matrix_lower_average2 <- cor_matrix_average2[lower.tri(cor_matrix_average2, diag = FALSE)]
+    corr_average2_step <- mean(abs(cor_matrix_lower_average2))
+    std_average2_step <- sd(abs(cor_matrix_lower_average2))
+    
+    if(rep_average2==1) {
+      corr_average2 <- corr_average2_step
+      std_average2 <- std_average2_step
+    }
+    else {
+      corr_average2 <- corr_average2 |>
+        rbind(corr_average2_step)
+      
+      std_average2 <- std_average2 |>
+        rbind(std_average2_step)
+    }
+    
+  }
+  
+  corr_average_all2 <- mean(corr_average2)
+  std_average_all2 <- mean(std_average2)
+  corr_average_cutoff2 <- corr_average_all2 - (0.841 * std_average_all2)
+  
+  # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation - should not occur as we have absolute correlations
+  if(corr_average_cutoff2 <= 0) {
+    corr_average_cutoff2 <- 0.1
+  }
+  else {
+    corr_average_cutoff2 <- corr_average_cutoff2
+  }
+  
+  #-----------------------------------------------------------------------------
+  # IV Select again only paths with absolute correlations below the cutoff -> narrow down again  
+  # Repeat this step for 10000 times to estimate an average correlation 
+  
+  max_reps_select2 <- 10000
+  number_draws_select2 <- 100
+  print(max_reps_select2)
+  
+  for(rep_select2  in 1:max_reps_select2 ) {
+    
+    #print(rep_select2)
+    
+    mat_sample_select2 <- sample(corr_data_after_selection,number_draws_select2,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_select2 <- data.matrix(mat_sample_select2, rownames.force = NA)
+    
+    cor_matrix_select2 <- WGCNA::cor(mat_select2, use = "pairwise.complete.obs")
+    abs_cor_matrix_select2 <- abs(cor_matrix_select2)
+    low_corr_subsets2 <- MatSelect(abs_cor_matrix_select2, threshold = corr_average_cutoff2)
+    low_corr_results2 <- as.data.frame(low_corr_subsets2) |>
+      mutate(number = 1, 
+             index = cumsum (number)) |>
+      subset(index == 1) |>
+      dplyr::select(-number, -index) |>
+      tibble::rownames_to_column() |>  
+      pivot_longer(-rowname) |>
+      dplyr::select(-name, -rowname) |>
+      rename(ID = value) |>
+      mutate(ID = str_sub(ID, 4, -1))
+    
+    if(rep_select2==1) {
+      low_corr_Ids2 <- low_corr_results2
+    }
+    else {
+      low_corr_Ids2 <- low_corr_Ids2 |>
+        rbind(low_corr_results2)
+    }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids2 <- low_corr_Ids2 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(ind_selected = 1)
+  
+  # Next selection of data 
+  corr_data_after_selection2 <- timeseries_SIZ_SIZ |>
+    left_join(low_corr_Ids2 |> dplyr:: select(ID, ind_selected), by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_SIZ_SIZ") |>
+    dplyr:: select(-month)
+  
+  mat_average3 <- data.matrix(corr_data_after_selection2, rownames.force = NA)
+  cor_matrix_average3 <- WGCNA::cor(mat_average3, use = "pairwise.complete.obs")
+  cor_matrix_lower_average3 <- cor_matrix_average3[lower.tri(cor_matrix_average3, diag = FALSE)]
+  corr_average_all3 <- mean(abs(cor_matrix_lower_average3))
+  std_average_all3 <- sd(abs(cor_matrix_lower_average3))
+  corr_average_cutoff3 <- corr_average_all3 - (0.841 * std_average_all3)
+  
+  # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation - should not occur as we have absolute correlation
+  if(corr_average_cutoff3 <= 0) {
+    corr_average_cutoff3 <- 0.05
+  }
+  else {
+    corr_average_cutoff3 <- corr_average_cutoff3
+  }
+  
+  
+  #-----------------------------------------------------------------------------
+  # V Select again only paths with correlations below the cutoff -> narrow down again  
+  # Repeat this step for 10000 times to estimate an average correlation 
+  
+  max_reps_select3 <- 10000
+  number_draws_select3 <- 100
+  print(max_reps_select3)
+  
+  for(rep_select3  in 1:max_reps_select3 ) {
+    
+    print(rep_select3)
+    
+    mat_sample_select3 <- sample(corr_data_after_selection2,number_draws_select3,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_select3 <- data.matrix(mat_sample_select3, rownames.force = NA)
+    
+    cor_matrix_select3 <- WGCNA::cor(mat_select3, use = "pairwise.complete.obs")
+    abs_cor_matrix_select3 <- abs(cor_matrix_select3)
+    low_corr_subsets3 <- MatSelect(abs_cor_matrix_select3, threshold = corr_average_cutoff3)
+    low_corr_results3 <- as.data.frame(low_corr_subsets3) |>
+      mutate(number = 1, 
+             index = cumsum (number)) |>
+      subset(index == 1) |>
+      dplyr::select(-number, -index) |>
+      tibble::rownames_to_column() |>  
+      pivot_longer(-rowname) |>
+      dplyr::select(-name, -rowname) |>
+      rename(ID = value) |>
+      mutate(ID = str_sub(ID, 4, -1))
+    
+    if(rep_select3==1) {
+      low_corr_Ids3 <- low_corr_results3
+    }
+    else {
+      low_corr_Ids3 <- low_corr_Ids3 |>
+        rbind(low_corr_results3)
+    }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids3 <- low_corr_Ids3 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(SV = sorting_variable, 
+           av_corr_all_paths = corr_average_all,
+           std_corr_all_paths = std_average_all,
+           num_paths_selected = n(), 
+           ind_selected = 1) 
+  
+  # Next selection of data 
+  corr_data_after_selection3 <- timeseries_SIZ_SIZ |>
+    left_join(low_corr_Ids3 |> dplyr:: select(ID, ind_selected), by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_SIZ_SIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # VI Get the correlation of the final dataset - about 1% of the paths are left 
+  
+    mat_average4 <- data.matrix(corr_data_after_selection3, rownames.force = NA)
+    cor_matrix_average4 <- WGCNA::cor(mat_average4, use = "pairwise.complete.obs")
+    cor_matrix_lower_average4 <- cor_matrix_average4[lower.tri(cor_matrix_average4, diag = FALSE)]
+    corr_average4 <- mean(abs(cor_matrix_lower_average4))
+    
+    low_corr_Ids3 <- low_corr_Ids3 |>
+      mutate(av_corr_selected_paths = corr_average4)
+    
+    if(sv_counter==1) {
+      low_corr_Ids_all_svs <- low_corr_Ids3
+    }
+    else {
+      low_corr_Ids_all_svs <- low_corr_Ids_all_svs |>
+        rbind(low_corr_Ids3)
+    }
+    
+    sv_counter = sv_counter + 1 
+}
+
+toc()
+  
+# Store data
+low_corr_Ids_all_svs |> dbWriteTable(conn = data_crsp_changes, name = "least_absolute_correlated_paths_siz", value = _, overwrite = TRUE)
+
+
+
+
+# -----------------------------------------------------------------------------------
+# Continue with the new CIZ tape ----------------------------------------------------
+# -----------------------------------------------------------------------------------
+
+tic()
+sv_counter = 1 
+
+# Determine the average correlation by sampling randomly across methodologcial paths --------------------------
+for(sorting_variable in unique(filter_variables)) {
+  cat(sorting_variable, "\n")
+  
+  # Check IDs that conform
+  IDs_to_use <- setup_grid |> 
+    subset(sv == sorting_variable) |>
+    pull(ID)
+  
+  # Collect the CIZ time-series info 
+  timeseries_CIZ_CIZ <- open_dataset(paste0("Data/full_timeseries_CIZ_CIZ/sorting_variable=", 
+                                            sorting_variable)) |> 
+    dplyr::select(ID, month, premium_CIZ_CIZ = premium) |> 
+    dplyr::filter(ID %in% IDs_to_use) |> 
+    collect()
+  
+  #List of all paths
+  list_paths <- timeseries_CIZ_CIZ |>
+    dplyr::select(ID) |>
+    group_by(ID) |>
+    mutate(number = 1, 
+           index = cumsum(number)) |>
+    subset(index == 1) |>
+    ungroup() |>
+    dplyr::select(ID)
+  
+  total_paths <- nrow(list_paths)
+  
+  corr_data <- timeseries_CIZ_CIZ |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_CIZ_CIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # I Compute mean absolute correlation 
+  max_reps_average1 <- 10000
+  number_draws_average1 <- 100
+  
+  for(rep_average1 in 1:max_reps_average1) {
+    
+    mat_sample_average1 <- sample(corr_data,number_draws_average1,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_average1 <- data.matrix(mat_sample_average1, rownames.force = NA)
+    cor_matrix_average1 <- WGCNA::cor(mat_average1, use = "pairwise.complete.obs")
+    cor_matrix_lower_average1 <- cor_matrix_average1[lower.tri(cor_matrix_average1, diag = FALSE)]
+    corr_average1_step <- mean(abs(cor_matrix_lower_average1))
+    std_average1_step <- sd(abs(cor_matrix_lower_average1))
+    
+    if(rep_average1==1) {
+      corr_average1 <- corr_average1_step
+      std_average1 <- std_average1_step
+    }
+    else {
+      corr_average1 <- corr_average1 |>
+        rbind(corr_average1_step)
+      
+      std_average1 <- std_average1 |>
+        rbind(std_average1_step)
+    }
+    
+  }
+  
+  corr_average_all <- mean(corr_average1)
+  std_average_all <- mean(std_average1)
+  corr_average_cutoff1 <- corr_average_all - (0.841 * std_average_all)
+  
+  # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation - does not occur as we use the absolute correlation
+  if(corr_average_cutoff1 <= 0) {
+    corr_average_cutoff1 <- 0.1
+  }
+  else {
+    corr_average_cutoff1 <- corr_average_cutoff1
+  }
+  
+  #-----------------------------------------------------------------------------
+  # II Select only paths with low absolute correlation -> first filter to reduce the number of paths  
+  # Repeat this step for 10000 times to estimate an average correlation 
+  
+  max_reps_select1 <- 10000
+  number_draws_select1 <- 100
+  print(max_reps_select1)
+  
+  for(rep_select1  in 1:max_reps_select1 ) {
+    
+    #print(rep_select1)
+    
+    mat_sample_select1 <- sample(corr_data,number_draws_select1,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_select1 <- data.matrix(mat_sample_select1, rownames.force = NA)
+    
+    cor_matrix_select1 <- WGCNA::cor(mat_select1, use = "pairwise.complete.obs")
+    abs_cor_matrix_select1 <- abs(cor_matrix_select1)
+    low_corr_subsets1 <- MatSelect(abs_cor_matrix_select1, threshold = corr_average_cutoff1)
+    low_corr_results1 <- as.data.frame(low_corr_subsets1) |>
+      mutate(number = 1, 
+             index = cumsum (number)) |>
+      subset(index == 1) |>
+      dplyr::select(-number, -index) |>
+      tibble::rownames_to_column() |>  
+      pivot_longer(-rowname) |>
+      dplyr::select(-name, -rowname) |>
+      rename(ID = value) |>
+      mutate(ID = str_sub(ID, 4, -1))
+    
+    if(rep_select1==1) {
+      low_corr_Ids1 <- low_corr_results1
+    }
+    else {
+      low_corr_Ids1 <- low_corr_Ids1 |>
+        rbind(low_corr_results1)
+    }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids1 <- low_corr_Ids1 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(ind_selected =1)
+  
+  # Next selection of data 
+  corr_data_after_selection <- timeseries_CIZ_CIZ |>
+    left_join(low_corr_Ids1, by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_CIZ_CIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # III Compute mean absolute correlation of the narrowed down paths 
+  max_reps_average2 <- 10000
+  number_draws_average2 <- 100
+  
+  for(rep_average2 in 1:max_reps_average2) {
+    
+    mat_sample_average2 <- sample(corr_data_after_selection,number_draws_average2,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_average2 <- data.matrix(mat_sample_average2, rownames.force = NA)
+    cor_matrix_average2 <- WGCNA::cor(mat_average2, use = "pairwise.complete.obs")
+    cor_matrix_lower_average2 <- cor_matrix_average2[lower.tri(cor_matrix_average2, diag = FALSE)]
+    corr_average2_step <- mean(abs(cor_matrix_lower_average2))
+    std_average2_step <- sd(abs(cor_matrix_lower_average2))
+    
+    if(rep_average2==1) {
+      corr_average2 <- corr_average2_step
+      std_average2 <- std_average2_step
+    }
+    else {
+      corr_average2 <- corr_average2 |>
+        rbind(corr_average2_step)
+      
+      std_average2 <- std_average2 |>
+        rbind(std_average2_step)
+    }
+    
+  }
+  
+  corr_average_all2 <- mean(corr_average2)
+  std_average_all2 <- mean(std_average2)
+  corr_average_cutoff2 <- corr_average_all2 - (0.841 * std_average_all2)
+  
+  # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation - does not occur as we have the absolute correlation
+  if(corr_average_cutoff2 <= 0) {
+    corr_average_cutoff2 <- 0.1
+  }
+  else {
+    corr_average_cutoff2 <- corr_average_cutoff2
+  }
+  
+  #-----------------------------------------------------------------------------
+  # IV Select again only paths with absolute correlations below the cutoff -> narrow down again  
+  # Repeat this step for 10000 times to estimate an average correlation 
+  
+  max_reps_select2 <- 10000
+  number_draws_select2 <- 100
+  print(max_reps_select2)
+  
+  for(rep_select2  in 1:max_reps_select2 ) {
+    
+    #print(rep_select2)
+    
+    mat_sample_select2 <- sample(corr_data_after_selection,number_draws_select2,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_select2 <- data.matrix(mat_sample_select2, rownames.force = NA)
+    
+    cor_matrix_select2 <- WGCNA::cor(mat_select2, use = "pairwise.complete.obs")
+    abs_cor_matrix_select2 <- abs(cor_matrix_select2)
+    low_corr_subsets2 <- MatSelect(abs_cor_matrix_select2, threshold = corr_average_cutoff2)
+    low_corr_results2 <- as.data.frame(low_corr_subsets2) |>
+      mutate(number = 1, 
+             index = cumsum (number)) |>
+      subset(index == 1) |>
+      dplyr::select(-number, -index) |>
+      tibble::rownames_to_column() |>  
+      pivot_longer(-rowname) |>
+      dplyr::select(-name, -rowname) |>
+      rename(ID = value) |>
+      mutate(ID = str_sub(ID, 4, -1))
+    
+    if(rep_select2==1) {
+      low_corr_Ids2 <- low_corr_results2
+    }
+    else {
+      low_corr_Ids2 <- low_corr_Ids2 |>
+        rbind(low_corr_results2)
+    }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids2 <- low_corr_Ids2 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(ind_selected = 1)
+  
+  # Next selection of data 
+  corr_data_after_selection2 <- timeseries_CIZ_CIZ |>
+    left_join(low_corr_Ids2 |> dplyr:: select(ID, ind_selected), by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_CIZ_CIZ") |>
+    dplyr:: select(-month)
+  
+  mat_average3 <- data.matrix(corr_data_after_selection2, rownames.force = NA)
+  cor_matrix_average3 <- WGCNA::cor(mat_average3, use = "pairwise.complete.obs")
+  cor_matrix_lower_average3 <- cor_matrix_average3[lower.tri(cor_matrix_average3, diag = FALSE)]
+  corr_average_all3 <- mean(abs(cor_matrix_lower_average3))
+  std_average_all3 <- sd(abs(cor_matrix_lower_average3))
+  corr_average_cutoff3 <- corr_average_all3 - (0.841 * std_average_all3)
+  
+  # The mat select package only works for positive correlations -> replace a negative correlation with a low positive correlation 
+  if(corr_average_cutoff3 <= 0) {
+    corr_average_cutoff3 <- 0.05
+  }
+  else {
+    corr_average_cutoff3 <- corr_average_cutoff3
+  }
+  
+  
+  #-----------------------------------------------------------------------------
+  # V Select again only paths with correlations below the cutoff -> narrow down again  
+  # Repeat this step for 10000 times to estimate an average correlation 
+  
+  max_reps_select3 <- 10000
+  number_draws_select3 <- 100
+  print(max_reps_select3)
+  
+  for(rep_select3  in 1:max_reps_select3 ) {
+    
+    print(rep_select3)
+    
+    mat_sample_select3 <- sample(corr_data_after_selection2,number_draws_select3,replace=TRUE)
+    
+    # Compute the correlation matrix and the average correlation 
+    mat_select3 <- data.matrix(mat_sample_select3, rownames.force = NA)
+    
+    cor_matrix_select3 <- WGCNA::cor(mat_select3, use = "pairwise.complete.obs")
+    abs_cor_matrix_select3 <- abs(cor_matrix_select3)
+    low_corr_subsets3 <- MatSelect(abs_cor_matrix_select3, threshold = corr_average_cutoff3)
+    low_corr_results3 <- as.data.frame(low_corr_subsets3) |>
+      mutate(number = 1, 
+             index = cumsum (number)) |>
+      subset(index == 1) |>
+      dplyr::select(-number, -index) |>
+      tibble::rownames_to_column() |>  
+      pivot_longer(-rowname) |>
+      dplyr::select(-name, -rowname) |>
+      rename(ID = value) |>
+      mutate(ID = str_sub(ID, 4, -1))
+    
+    if(rep_select3==1) {
+      low_corr_Ids3 <- low_corr_results3
+    }
+    else {
+      low_corr_Ids3 <- low_corr_Ids3 |>
+        rbind(low_corr_results3)
+    }
+  }
+  
+  # Now we narrowed down the set of potentially low correlated paths 
+  low_corr_Ids3 <- low_corr_Ids3 |>
+    arrange(ID) |>
+    group_by(ID) |>
+    slice(1) |>
+    ungroup() |>
+    mutate(SV = sorting_variable, 
+           av_corr_all_paths = corr_average_all,
+           std_corr_all_paths = std_average_all,
+           num_paths_selected = n(), 
+           ind_selected = 1) 
+  
+  # Next selection of data 
+  corr_data_after_selection3 <- timeseries_CIZ_CIZ |>
+    left_join(low_corr_Ids3 |> dplyr:: select(ID, ind_selected), by = c("ID")) |>
+    mutate(ind_selected = ifelse(is.na(ind_selected), 0, ind_selected)) |>
+    subset(ind_selected == 1) |>
+    dplyr::select(-ind_selected) |>
+    tidyr::pivot_wider(names_from = "ID", names_prefix = "id_" , values_from = "premium_CIZ_CIZ") |>
+    dplyr:: select(-month)
+  
+  #-----------------------------------------------------------------------------
+  # VI Get the correlation of the final dataset  
+  
+  mat_average4 <- data.matrix(corr_data_after_selection3, rownames.force = NA)
+  cor_matrix_average4 <- WGCNA::cor(mat_average4, use = "pairwise.complete.obs")
+  cor_matrix_lower_average4 <- cor_matrix_average4[lower.tri(cor_matrix_average4, diag = FALSE)]
+  corr_average4 <- mean(abs(cor_matrix_lower_average4))
+  
+  low_corr_Ids3 <- low_corr_Ids3 |>
+    mutate(av_corr_selected_paths = corr_average4)
+  
+  if(sv_counter==1) {
+    low_corr_Ids_all_svs_ciz <- low_corr_Ids3
+  }
+  else {
+    low_corr_Ids_all_svs_ciz <- low_corr_Ids_all_svs_ciz |>
+      rbind(low_corr_Ids3)
+  }
+  
+  sv_counter = sv_counter + 1 
+}
+
+toc()
+
+# Store data
+low_corr_Ids_all_svs_ciz |> dbWriteTable(conn = data_crsp_changes, name = "least_absolute_correlated_paths_ciz", value = _, overwrite = TRUE)
+
+
+
+
+
+# ------------------------------------------------------------------------------
+# Inspect all results ----------------------------------------------------------
+# ------------------------------------------------------------------------------
+
+least_absolute_correlated_paths_siz <- dbReadTable(data_crsp_changes, "least_absolute_correlated_paths_siz")
+least_absolute_correlated_paths_ciz <- dbReadTable(data_crsp_changes, "least_absolute_correlated_paths_ciz")
+
+summary_all_siz <- least_absolute_correlated_paths_siz |>
+  group_by(SV) |>
+  dplyr::slice(1) |>
+  ungroup() |>
+  dplyr::select(-ID, -ind_selected) |>
+  mutate(av_corr_raw_all_SVs = mean(av_corr_all_paths), 
+         av_corr_selected_all_SVs = mean(av_corr_selected_paths), 
+         av_selected_paths = mean(num_paths_selected), 
+         path_reduction_percent = av_selected_paths / 56922 * 100,
+         version = "SIZ") |>
+  dplyr::slice(1) |>
+  dplyr::select(version, av_corr_raw_all_SVs,av_corr_selected_all_SVs,av_selected_paths, path_reduction_percent)
+
+summary_all_ciz <- least_absolute_correlated_paths_ciz |>
+  group_by(SV) |>
+  slice(1) |>
+  ungroup() |>
+  select(-ID, -ind_selected) |>
+  mutate(av_corr_raw_all_SVs = mean(av_corr_all_paths), 
+         av_corr_selected_all_SVs = mean(av_corr_selected_paths), 
+         av_selected_paths = mean(num_paths_selected), 
+         path_reduction_percent = av_selected_paths / 56922 * 100,
+         version = "CIZ") |>
+  slice(1) |>
+  select(version, av_corr_raw_all_SVs,av_corr_selected_all_SVs,av_selected_paths, path_reduction_percent)
+
+summary_all <- summary_all_siz |>
+  rbind(summary_all_ciz) 
+
+rm(summary_all_siz, summary_all_ciz)
+
+  # How similar is the path selection across monthly return versions? 
+  share_similar_paths_siz <- least_absolute_correlated_paths_siz |>
+    select(ID, SV) |>
+    left_join(least_absolute_correlated_paths_ciz |> select(ID, SV) |> mutate(ind_ciz =1), by = c("ID")) |>
+    mutate(total_paths = n(), 
+           sum_ciz = sum(ind_ciz, na.rm = TRUE), 
+           share_ciz = sum_ciz / total_paths) 
+
+# Disconnect --------------------------------------------------------------
+dbDisconnect(data_crsp_changes)
+
+
